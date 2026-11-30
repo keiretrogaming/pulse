@@ -605,24 +605,25 @@ private fun ColumnScope.CoolingBody(live: DeviceSpecs.Live) {
 /** The explanation under the tiles: what the focused tile's reading means and where PULSE read it. */
 private data class Detail(val title: String, val text: String, val source: String)
 
+@Composable
 private fun detailFor(t: Tile, report: DeviceSpecs.Report?, fixed: DeviceSpecs.Fixed?, live: DeviceSpecs.Live): Detail = when (t) {
     Tile.BATTERY -> {
         val b = report?.battery
         val cycles = b?.cycles?.let {
             when (it) {
-                0 -> ", before its first full charge cycle"
-                1 -> ", after 1 charge cycle"
-                else -> ", after $it charge cycles"
+                0 -> stringResource(R.string.device_cycles_0)
+                1 -> stringResource(R.string.device_cycles_1)
+                else -> stringResource(R.string.device_cycles_n_fmt, it)
             }
         } ?: ""
         Detail(
-            "Battery health",
+            stringResource(R.string.device_battery_health),
             when {
-                b == null -> "This battery's fuel gauge doesn't report how much it holds, so PULSE can't work out its health."
-                b.aboveDesign -> "Holds ${DeviceSpecs.pct1(b.percent)} % of its design capacity$cycles. Newer batteries often read above 100 %: the design figure is a conservative rating."
-                b.health == Health.GOOD -> "Holds ${DeviceSpecs.pct1(b.percent)} % of what it was built to hold$cycles. A battery is usually called worn below 80 %."
-                b.health == Health.FAIR -> "Holds ${DeviceSpecs.pct1(b.percent)} % of what it was built to hold$cycles. Some wear; below 80 % a battery is usually called worn."
-                else -> "Holds ${DeviceSpecs.pct1(b.percent)} % of what it was built to hold$cycles. Below 80 % it's called worn, and runtime is noticeably shorter."
+                b == null -> stringResource(R.string.device_detail_battery_none)
+                b.aboveDesign -> stringResource(R.string.device_detail_battery_above_fmt, DeviceSpecs.pct1(b.percent), cycles)
+                b.health == Health.GOOD -> stringResource(R.string.device_detail_battery_good_fmt, DeviceSpecs.pct1(b.percent), cycles)
+                b.health == Health.FAIR -> stringResource(R.string.device_detail_battery_fair_fmt, DeviceSpecs.pct1(b.percent), cycles)
+                else -> stringResource(R.string.device_detail_battery_poor_fmt, DeviceSpecs.pct1(b.percent), cycles)
             },
             "charge_full ÷ charge_full_design",
         )
@@ -630,17 +631,17 @@ private fun detailFor(t: Tile, report: DeviceSpecs.Report?, fixed: DeviceSpecs.F
     Tile.STORAGE -> {
         val w = report?.storage
         val written = DeviceSpecs.written(fixed?.dataWrittenKb)
-        val writtenText = written?.let { " The exact figure is what's been written: $it since setup, counted by the filesystem." } ?: ""
+        val writtenText = written?.let { stringResource(R.string.device_detail_storage_written_fmt, it) } ?: ""
         Detail(
-            "Storage wear",
+            stringResource(R.string.device_storage_wear),
             when {
-                w == null -> "This storage chip doesn't report its wear." + writtenText
-                else -> "The storage chip counts its own wear, but only in 10 % steps: ${w.used.replaceFirstChar { it.lowercase() }}." +
+                w == null -> stringResource(R.string.device_detail_storage_none_fmt, writtenText)
+                else -> stringResource(R.string.device_detail_storage_used_fmt, w.used.replaceFirstChar { it.lowercase() }) +
                     writtenText +
                     when (w.health) {
                         Health.GOOD -> ""
-                        Health.FAIR -> " It's well used, so keep backups."
-                        Health.POOR -> " It's near the end of its rated life, so back up your data."
+                        Health.FAIR -> stringResource(R.string.device_detail_storage_fair)
+                        Health.POOR -> stringResource(R.string.device_detail_storage_poor)
                     }
             },
             "UFS health descriptor (life estimates A, B); f2fs lifetime_write_kbytes",
@@ -649,34 +650,38 @@ private fun detailFor(t: Tile, report: DeviceSpecs.Report?, fixed: DeviceSpecs.F
     Tile.CHARGING -> {
         val c = DeviceSpecs.charger(live)
         Detail(
-            "Charging",
+            stringResource(R.string.device_charging),
             when {
                 c?.plugged == true && c.watts != null -> {
                     val agreed = c.contractWatts?.let {
-                        "The charger agreed to ${volts(c.contractVolts)} V at up to ${amps(c.contractAmps)} A (${fmt0(Math.round(it).toFloat())} W). "
+                        stringResource(
+                            R.string.device_detail_charging_agreed_fmt,
+                            volts(c.contractVolts),
+                            amps(c.contractAmps),
+                            fmt0(Math.round(it).toFloat()),
+                        )
                     } ?: ""
-                    agreed + "Coming in now: ${volts(c.volts)} V × ${amps(c.amps)} A. It drops as the battery fills."
+                    agreed + stringResource(R.string.device_detail_charging_now_fmt, volts(c.volts), amps(c.amps))
                 }
                 c?.plugged == true && c.contractWatts != null ->
-                    "The charger agreed to ${volts(c.contractVolts)} V at up to ${amps(c.contractAmps)} A. This port doesn't report what's coming in right now."
-                c?.plugged == true -> "A charger is plugged in. This port doesn't report the voltage and current it agreed to."
-                else -> "With a charger plugged in, PULSE shows what's coming in and the speed the charger agreed to."
+                    stringResource(R.string.device_detail_charging_contract_only_fmt, volts(c.contractVolts), amps(c.contractAmps))
+                c?.plugged == true -> stringResource(R.string.device_detail_charging_plugged)
+                else -> stringResource(R.string.device_detail_charging_unplugged)
             },
             "power_supply/usb voltage_now × current_now; USB-C controller's agreed contract",
         )
     }
     Tile.DISPLAY -> Detail(
-        "Display",
-        "The modes are every rate the panel offers; the number is what it runs right now. " +
-            DeviceSpecs.panelMakerNote(fixed?.displays?.firstOrNull()),
+        stringResource(R.string.device_display),
+        stringResource(R.string.device_detail_display_fmt, DeviceSpecs.panelMakerNote(fixed?.displays?.firstOrNull())),
         "Android display API",
     )
     Tile.COOLING -> Detail(
-        "Cooling",
+        stringResource(R.string.device_cooling),
         if (live.fanRpm != null) {
-            "Fan speed is its drive level, and RPM comes from the fan's own sensor."
+            stringResource(R.string.device_detail_cooling_rpm)
         } else {
-            "Fan speed is the duty on the fan controller. The RPM sensor on these devices is unreliable, so PULSE leaves it out."
+            stringResource(R.string.device_detail_cooling_duty)
         },
         if (live.fanRpm != null) "pwm-fan pwm1 ÷ 255, fan1_input" else "gpio5_pwm2 duty ÷ period",
     )

@@ -30,10 +30,12 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kei.pulse.R
 import com.kei.pulse.data.AutoTuneController
 import com.kei.pulse.data.DisplayController
 import com.kei.pulse.data.GovernorController
@@ -172,7 +174,7 @@ fun ResolutionModule(
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         val nativeLabel = native?.let { " · ${it.width}×${it.height}" } ?: ""
-        PulseSectionLabel("RENDER SCALE$nativeLabel")
+        PulseSectionLabel("${stringResource(R.string.ctrl_render_scale)}$nativeLabel")
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -181,10 +183,10 @@ fun ResolutionModule(
         ) {
             DisplayController.SCALES.forEach { pct ->
                 val sub = native?.let {
-                    if (pct >= 100) "native" else "${it.width * pct / 100}×${it.height * pct / 100}"
+                    if (pct >= 100) stringResource(R.string.ctrl_native_lower) else "${it.width * pct / 100}×${it.height * pct / 100}"
                 }
                 PulseChip(
-                    label = if (pct >= 100) "Native" else "$pct%",
+                    label = if (pct >= 100) stringResource(R.string.ctrl_native) else "$pct%",
                     sub = sub,
                     selected = currentScale == pct,
                     accent = MaterialTheme.colorScheme.primary,
@@ -334,7 +336,7 @@ private fun TelemetryMetric(
 fun GovernorModule(current: String?, onSelect: (GovernorOption) -> Unit, modifier: Modifier = Modifier) {
     val activeOption = GovernorController.optionForGovernor(current)
     Column(modifier = modifier.fillMaxWidth()) {
-        PulseSectionLabel("CPU GOVERNOR${current?.let { " · ${it.uppercase()}" } ?: ""}")
+        PulseSectionLabel("${stringResource(R.string.ctrl_cpu_governor)}${current?.let { " · ${it.uppercase()}" } ?: ""}")
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -361,7 +363,7 @@ fun RefreshRateModule(
     options: List<Int> = emptyList(),
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
-        PulseSectionLabel("REFRESH RATE${current?.let { " · ${it}HZ" } ?: ""}")
+        PulseSectionLabel("${stringResource(R.string.ctrl_refresh_rate)}${current?.let { " · ${it}HZ" } ?: ""}")
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -391,14 +393,14 @@ fun GpuFloorModule(
 ) {
     val options = listOf(0, 25, 50, 75)
     Column(modifier = modifier.fillMaxWidth()) {
-        PulseSectionLabel("GPU FLOOR")
+        PulseSectionLabel(stringResource(R.string.ctrl_gpu_floor))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Lock to selected clock",
+                text = stringResource(R.string.ctrl_lock_selected_clock),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface,
             )
@@ -406,7 +408,7 @@ fun GpuFloorModule(
         }
         if (locked) {
             Text(
-                text = "Pinned to the GPU's current clock — set and apply your GPU frequency first, then lock. The floor is disabled while locked.",
+                text = stringResource(R.string.ctrl_gpu_lock_desc),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp, start = 4.dp, end = 4.dp),
@@ -420,7 +422,7 @@ fun GpuFloorModule(
                     val mhz = gpu?.let { com.kei.pulse.model.FloorPlan.gpuFloorKhz(it, pct) }?.div(1000)
                     PulseChip(
                         label = when {
-                            pct == 0 -> "Off"
+                            pct == 0 -> stringResource(R.string.games_chip_off)
                             mhz != null -> "$pct% · $mhz MHz"
                             else -> "$pct%"
                         },
@@ -431,8 +433,7 @@ fun GpuFloorModule(
                 }
             }
             Text(
-                text = "Keeps the GPU from dropping below this clock — steadier frame pacing in demanding games. " +
-                    "The clock is the nearest step your GPU supports to that share of its max.",
+                text = stringResource(R.string.ctrl_gpu_floor_desc),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 8.dp, start = 4.dp, end = 4.dp),
@@ -466,12 +467,12 @@ fun PowerTargetModule(
             ) {
                 Column {
                     Text(
-                        text = "POWER TARGET",
+                        text = stringResource(R.string.ctrl_power_target),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = if (enabled) "${live.toInt()}%" else "Off",
+                        text = if (enabled) "${live.toInt()}%" else stringResource(R.string.games_chip_off),
                         style = MaterialTheme.typography.titleLarge,
                         color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                     )
@@ -488,9 +489,9 @@ fun PowerTargetModule(
                 )
                 Text(
                     text = if (cpuOnly) {
-                        "Scales the CPU clusters only — the GPU stays on its own slider and floor."
+                        stringResource(R.string.ctrl_power_target_cpu_only_desc)
                     } else {
-                        "Scales every CPU cluster and the GPU together. The individual sliders below are locked while this is on."
+                        stringResource(R.string.ctrl_power_target_all_desc)
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -501,7 +502,7 @@ fun PowerTargetModule(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "CPU only",
+                        text = stringResource(R.string.ctrl_cpu_only),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
@@ -675,14 +676,14 @@ fun AutoTdpModule(
 fun CpuFloorModule(currentPercent: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
     val options = listOf(0, 25, 50, 75)
     Column(modifier = modifier.fillMaxWidth()) {
-        PulseSectionLabel("CPU FLOOR")
+        PulseSectionLabel(stringResource(R.string.ctrl_cpu_floor))
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             options.forEach { pct ->
                 PulseChip(
-                    label = if (pct == 0) "Off" else "$pct%",
+                    label = if (pct == 0) stringResource(R.string.games_chip_off) else "$pct%",
                     selected = currentPercent == pct,
                     accent = MaterialTheme.colorScheme.primary,
                     onClick = { onSelect(pct) },
@@ -690,7 +691,7 @@ fun CpuFloorModule(currentPercent: Int, onSelect: (Int) -> Unit, modifier: Modif
             }
         }
         Text(
-            text = "Holds the CPU clusters above this share of their max (scaling_min_freq) — snappier response, more idle draw. Clamped below your cap.",
+            text = stringResource(R.string.ctrl_cpu_floor_desc),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 8.dp, start = 4.dp, end = 4.dp),

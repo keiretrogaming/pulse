@@ -471,4 +471,56 @@
     <string name="osd_layout">⤢ 版面</string>
     <string name="osd_lock">🔒 鎖定</string>
     <string name="osd_thermal">過熱降頻</string>
+    <string name="osd_thermal_hot">過熱降頻 · 裝置過熱</string>
+    <string name="osd_caps">上限</string>
+    <string name="osd_park">休眠</string>
+
+    <!-- PulseControlModules -->
+    <string name="ctrl_render_scale">渲染解析度縮放</string>
+    <string name="ctrl_native">原生</string>
+    <string name="ctrl_native_lower">原生</string>
+    <string name="ctrl_cpu_governor">CPU 調速器</string>
+    <string name="ctrl_refresh_rate">螢幕更新率</string>
+    <string name="ctrl_gpu_floor">GPU 最低頻率下限</string>
+    <string name="ctrl_lock_selected_clock">鎖定目前選擇的時脈</string>
+    <string name="ctrl_gpu_lock_desc">鎖定在 GPU 目前的時脈——請先設定並套用 GPU 頻率再鎖定。鎖定期間下限設定將停用。</string>
+    <string name="ctrl_gpu_floor_desc">避免 GPU 降頻低於此門檻，讓重度遊戲的幀生成時間更穩定。實際頻率會對應 GPU 支援的最接近檔位。</string>
+    <string name="ctrl_power_target">功耗目標</string>
+    <string name="ctrl_power_target_cpu_only_desc">僅縮放 CPU 叢集——GPU 維持各自滑桿與下限設定。</string>
+    <string name="ctrl_power_target_all_desc">同步縮放所有 CPU 叢集與 GPU 上限。開啟時下方個別滑桿將鎖定。</string>
+    <string name="ctrl_cpu_only">僅限 CPU</string>
+    <string name="ctrl_cpu_floor">CPU 最低頻率下限</string>
+    <string name="ctrl_cpu_floor_desc">將 CPU 叢集維持在最大頻率的指定比例以上（scaling_min_freq）——反應更靈敏，但待機功耗略高，且不會超過您的上限設定。</string>
+
+    <!-- SettingsScreen extras -->
+    <string name="settings_delete_all_title">確定刪除所有已儲存設定？</string>
+    <string name="settings_delete_all_msg">所有已儲存的設定刪除後將無法復原。若需保留請先匯出備份。</string>
+    <string name="settings_delete_all_confirm">全部刪除</string>
+    <string name="settings_select_setup">選擇設定</string>
+    <string name="settings_system_colors">跟隨系統配色</string>
+    <string name="rgb_stick">單邊搖桿</string>
+    <string name="rgb_both_sticks">雙側搖桿</string>
+
+    <!-- DevicePage detail explanations -->
+    <string name="device_cycles_0">（尚未完成首次完整充電循環）</string>
+    <string name="device_cycles_1">（已經過 1 次充電循環）</string>
+    <string name="device_cycles_n_fmt">（已經過 %d 次充電循環）</string>
+    <string name="device_detail_battery_none">此電池的電量計未回報實際容量，因此 PULSE 無法計算電池健康度。</string>
+    <string name="device_detail_battery_above_fmt">目前可容納設計容量的 %1$s %%%2$s。新電池常會高於 100 %%：原廠標示的設計容量通常較為保守。</string>
+    <string name="device_detail_battery_good_fmt">目前可容納出廠設計容量的 %1$s %%%2$s。一般而言低於 80 %% 會視為電池老化。</string>
+    <string name="device_detail_battery_fair_fmt">目前可容納出廠設計容量的 %1$s %%%2$s。已有部分磨耗；低於 80 %% 一般會視為電池老化。</string>
+    <string name="device_detail_battery_poor_fmt">目前可容納出廠設計容量的 %1$s %%%2$s。低於 80 %% 代表已明顯老化，續航力會顯著縮短。</string>
+    <string name="device_detail_storage_written_fmt"> 檔案系統統計顯示，自系統設定以來已寫入 %s。</string>
+    <string name="device_detail_storage_none_fmt">此儲存晶片未回報磨耗程度。%s</string>
+    <string name="device_detail_storage_used_fmt">儲存晶片以 10 %% 為單位記錄自身磨耗程度：%s。</string>
+    <string name="device_detail_storage_fair"> 使用度較高，建議定期備份資料。</string>
+    <string name="device_detail_storage_poor"> 已接近額定壽命終點，請務必備份重要資料。</string>
+    <string name="device_detail_charging_agreed_fmt">充電器已協商 %1$s V、最高 %2$s A（%3$s W）。</string>
+    <string name="device_detail_charging_now_fmt">目前實際輸入：%1$s V × %2$s A，隨著電池充飽會逐漸下降。</string>
+    <string name="device_detail_charging_contract_only_fmt">充電器已協商 %1$s V、最高 %2$s A。此連接埠未回報即時輸入功率。</string>
+    <string name="device_detail_charging_plugged">已接上充電器。此連接埠未回報協商的電壓與電流。</string>
+    <string name="device_detail_charging_unplugged">接上充電器後，PULSE 會顯示即時輸入功率與充電器協商的速度。</string>
+    <string name="device_detail_display_fmt">可用模式為面板支援的所有更新率；大數字為目前實際運行的更新率。%s</string>
+    <string name="device_detail_cooling_rpm">風扇轉速百分比為其驅動強度，RPM 轉速讀數來自風扇感測器。</string>
+    <string name="device_detail_cooling_duty">風扇轉速百分比為風扇控制器的工作週期。這些裝置上的 RPM 感測器數值不可靠，因此 PULSE 不予顯示。</string>
 </resources>

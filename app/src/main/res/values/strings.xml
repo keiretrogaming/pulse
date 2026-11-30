@@ -472,4 +472,56 @@
     <string name="osd_layout">⤢ LAYOUT</string>
     <string name="osd_lock">🔒 LOCK</string>
     <string name="osd_thermal">THERMAL</string>
+    <string name="osd_thermal_hot">THERMAL · DEVICE IS HOT</string>
+    <string name="osd_caps">CAPS</string>
+    <string name="osd_park">PARK</string>
+
+    <!-- PulseControlModules -->
+    <string name="ctrl_render_scale">RENDER SCALE</string>
+    <string name="ctrl_native">Native</string>
+    <string name="ctrl_native_lower">native</string>
+    <string name="ctrl_cpu_governor">CPU GOVERNOR</string>
+    <string name="ctrl_refresh_rate">REFRESH RATE</string>
+    <string name="ctrl_gpu_floor">GPU FLOOR</string>
+    <string name="ctrl_lock_selected_clock">Lock to selected clock</string>
+    <string name="ctrl_gpu_lock_desc">Pinned to the GPU\'s current clock — set and apply your GPU frequency first, then lock. The floor is disabled while locked.</string>
+    <string name="ctrl_gpu_floor_desc">Keeps the GPU from dropping below this clock — steadier frame pacing in demanding games. The clock is the nearest step your GPU supports to that share of its max.</string>
+    <string name="ctrl_power_target">POWER TARGET</string>
+    <string name="ctrl_power_target_cpu_only_desc">Scales the CPU clusters only — the GPU stays on its own slider and floor.</string>
+    <string name="ctrl_power_target_all_desc">Scales every CPU cluster and the GPU together. The individual sliders below are locked while this is on.</string>
+    <string name="ctrl_cpu_only">CPU only</string>
+    <string name="ctrl_cpu_floor">CPU FLOOR</string>
+    <string name="ctrl_cpu_floor_desc">Holds the CPU clusters above this share of their max (scaling_min_freq) — snappier response, more idle draw. Clamped below your cap.</string>
+
+    <!-- SettingsScreen extras -->
+    <string name="settings_delete_all_title">Delete all saved setups?</string>
+    <string name="settings_delete_all_msg">Every setup you\'ve saved is deleted for good. Export them first if you want to keep them.</string>
+    <string name="settings_delete_all_confirm">Delete all</string>
+    <string name="settings_select_setup">Select a setup</string>
+    <string name="settings_system_colors">System colors</string>
+    <string name="rgb_stick">Stick</string>
+    <string name="rgb_both_sticks">Both sticks</string>
+
+    <!-- DevicePage detail explanations -->
+    <string name="device_cycles_0">, before its first full charge cycle</string>
+    <string name="device_cycles_1">, after 1 charge cycle</string>
+    <string name="device_cycles_n_fmt">, after %d charge cycles</string>
+    <string name="device_detail_battery_none">This battery\'s fuel gauge doesn\'t report how much it holds, so PULSE can\'t work out its health.</string>
+    <string name="device_detail_battery_above_fmt">Holds %1$s %% of its design capacity%2$s. Newer batteries often read above 100 %%: the design figure is a conservative rating.</string>
+    <string name="device_detail_battery_good_fmt">Holds %1$s %% of what it was built to hold%2$s. A battery is usually called worn below 80 %%.</string>
+    <string name="device_detail_battery_fair_fmt">Holds %1$s %% of what it was built to hold%2$s. Some wear; below 80 %% a battery is usually called worn.</string>
+    <string name="device_detail_battery_poor_fmt">Holds %1$s %% of what it was built to hold%2$s. Below 80 %% it\'s called worn, and runtime is noticeably shorter.</string>
+    <string name="device_detail_storage_written_fmt"> The exact figure is what\'s been written: %s since setup, counted by the filesystem.</string>
+    <string name="device_detail_storage_none_fmt">This storage chip doesn\'t report its wear.%s</string>
+    <string name="device_detail_storage_used_fmt">The storage chip counts its own wear, but only in 10 %% steps: %s.</string>
+    <string name="device_detail_storage_fair"> It\'s well used, so keep backups.</string>
+    <string name="device_detail_storage_poor"> It\'s near the end of its rated life, so back up your data.</string>
+    <string name="device_detail_charging_agreed_fmt">The charger agreed to %1$s V at up to %2$s A (%3$s W). </string>
+    <string name="device_detail_charging_now_fmt">Coming in now: %1$s V × %2$s A. It drops as the battery fills.</string>
+    <string name="device_detail_charging_contract_only_fmt">The charger agreed to %1$s V at up to %2$s A. This port doesn\'t report what\'s coming in right now.</string>
+    <string name="device_detail_charging_plugged">A charger is plugged in. This port doesn\'t report the voltage and current it agreed to.</string>
+    <string name="device_detail_charging_unplugged">With a charger plugged in, PULSE shows what\'s coming in and the speed the charger agreed to.</string>
+    <string name="device_detail_display_fmt">The modes are every rate the panel offers; the number is what it runs right now. %s</string>
+    <string name="device_detail_cooling_rpm">Fan speed is its drive level, and RPM comes from the fan\'s own sensor.</string>
+    <string name="device_detail_cooling_duty">Fan speed is the duty on the fan controller. The RPM sensor on these devices is unreliable, so PULSE leaves it out.</string>
 </resources>
