@@ -342,8 +342,14 @@ fun GovernorModule(current: String?, onSelect: (GovernorOption) -> Unit, modifie
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             GovernorController.OPTIONS.forEach { opt ->
+                val govLabel = when (opt.label) {
+                    "Performance" -> stringResource(R.string.gov_performance)
+                    "Balanced" -> stringResource(R.string.gov_balanced)
+                    "Power Save" -> stringResource(R.string.gov_power_save)
+                    else -> opt.label
+                }
                 PulseChip(
-                    label = opt.label,
+                    label = govLabel,
                     selected = activeOption == opt,
                     accent = MaterialTheme.colorScheme.primary,
                     onClick = { onSelect(opt) },
