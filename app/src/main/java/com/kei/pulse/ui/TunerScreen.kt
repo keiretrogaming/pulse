@@ -67,6 +67,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -75,6 +76,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.repeatOnLifecycle
+import com.kei.pulse.R
 import com.kei.pulse.data.DisplayController
 import com.kei.pulse.data.GovernorOption
 import com.kei.pulse.data.TelemetrySnapshot
@@ -272,23 +274,19 @@ fun MainTunerScreen(
 
                 if (usageAccessMissing) {
                     NoticeCard(
-                        text = "PULSE needs Usage access to see which game is in front — per-game profiles, AutoTDP " +
-                            "and the overlay are paused until it's granted. Tap here to grant it.",
+                        text = stringResource(R.string.tuner_notice_usage_access),
                         onClick = onGrantUsageAccess,
                     )
                 }
                 if (overlayPermissionMissing) {
                     NoticeCard(
-                        text = "PULSE needs \"Display over other apps\" to show the in-game overlay and the Quick Access " +
-                            "bar — they can't appear until it's allowed. Tap here, pick PULSE in the list and allow it.",
+                        text = stringResource(R.string.tuner_notice_overlay_perm),
                         onClick = onGrantOverlayPermission,
                     )
                 }
                 if (untestedDevice && !state.isLoading && state.isPServerAvailable) {
                     NoticeCard(
-                        text = "PULSE hasn't been tested on this device. It's built for AYN, Retroid and AYANEO handhelds " +
-                            "(see the tested list in Settings → Diagnostics & About). Clock controls should work; " +
-                            "fan, lighting and frame-cap controls may not.",
+                        text = stringResource(R.string.tuner_notice_untested),
                         onClick = null,
                     )
                 }
@@ -296,7 +294,7 @@ fun MainTunerScreen(
                     LoadingClustersCard()
                 } else if (!state.isPServerAvailable) {
                     Text(
-                        text = "Your device is not compatible with this app",
+                        text = stringResource(R.string.tuner_not_compatible),
                         style = MaterialTheme.typography.headlineSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.SemiBold,
@@ -378,11 +376,12 @@ fun MainTunerScreen(
                             PCard(spacing = 12.dp) {
                                 SectionTitle(
                                     when {
-                                        powerTargetEnabled && !powerTargetCpuOnly -> "Manual control · locked by Power Target"
-                                        powerTargetEnabled && powerTargetCpuOnly -> "Manual control · CPU locked · GPU free"
-                                        else -> "Manual control · CPU + GPU"
+                                        powerTargetEnabled && !powerTargetCpuOnly -> stringResource(R.string.tuner_manual_locked_all)
+                                        powerTargetEnabled && powerTargetCpuOnly -> stringResource(R.string.tuner_manual_locked_cpu)
+                                        else -> stringResource(R.string.tuner_manual_cpu_gpu)
                                     },
                                 )
+                                val primePolicyId = state.policies.filterNot { it.isGpu }.takeIf { it.size > 1 }?.maxByOrNull { it.id }?.id
                                 state.policies.forEach { policy ->
                                     val cardLocked = powerTargetEnabled && (!policy.isGpu || !powerTargetCpuOnly)
                                     val (clusterName, clusterCaption) = clusterRole(policy, state.policies)
@@ -395,7 +394,7 @@ fun MainTunerScreen(
                                         actualValue = state.actualValues[policy.id] ?: policy.currentMaxFreq,
                                         enabled = !cardLocked,
                                     )
-                                    if (clusterName == "Prime" && !policy.isGpu) {
+                                    if (policy.id == primePolicyId && !policy.isGpu) {
                                         PrimeBoostLimitRow(
                                             limited = primeCoreBoostLimited,
                                             onToggle = onTogglePrimeCoreBoostLimit,
@@ -407,7 +406,7 @@ fun MainTunerScreen(
                                     enabled = !(powerTargetEnabled && !powerTargetCpuOnly),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text("Apply manual limits")
+                                    Text(stringResource(R.string.tuner_apply_manual_limits))
                                 }
                                 GpuFloorModule(
                                     currentPercent = gpuFloorPercent,
@@ -419,7 +418,7 @@ fun MainTunerScreen(
                                 CpuFloorModule(currentPercent = cpuFloorPercent, onSelect = onSelectCpuFloor)
                             }
                             PCard(spacing = 12.dp) {
-                                SectionTitle("Saved setups")
+                                SectionTitle(stringResource(R.string.tuner_saved_setups))
                                 ProfileListSection(
                                     state = state,
                                     sleepProfileId = sleepProfileId,
@@ -520,7 +519,7 @@ private fun LoadingClustersCard() {
                 strokeWidth = 2.5.dp,
             )
             Text(
-                text = "Scanning CPU clusters...",
+                text = stringResource(R.string.tuner_scanning_clusters),
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -558,7 +557,7 @@ private fun CurrentFrequenciesCard(state: TunerState) {
         containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
     ) {
         if (state.policies.isEmpty()) {
-            Text("No CPU clusters found.")
+            Text(stringResource(R.string.tuner_no_clusters))
         } else {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -566,7 +565,7 @@ private fun CurrentFrequenciesCard(state: TunerState) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Current values",
+                    text = stringResource(R.string.tuner_current_values),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -602,7 +601,7 @@ private fun ProfileListSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Saved setups",
+                text = stringResource(R.string.tuner_saved_setups),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -614,7 +613,7 @@ private fun ProfileListSection(
                 )
                 Spacer(Modifier.size(6.dp))
                 Text(
-                    text = "New",
+                    text = stringResource(R.string.tuner_new_setup),
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
@@ -659,8 +658,8 @@ private fun ProfileListSection(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 Text(
-                    text = state.selectedDisplayProfileName?.let { "Apply $it" }
-                        ?: "Select a setup to apply",
+                    text = state.selectedDisplayProfileName?.let { stringResource(R.string.tuner_apply_setup_fmt, it) }
+                        ?: stringResource(R.string.tuner_select_setup),
                 )
             }
         }
@@ -888,7 +887,7 @@ private fun ProfileEditorDialog(
                         value = profileName,
                         onValueChange = { profileName = it },
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Setup name") },
+                        label = { Text(stringResource(R.string.tuner_setup_name)) },
                     )
                 }
                 baseState.policies.forEach { policy ->
@@ -908,13 +907,13 @@ private fun ProfileEditorDialog(
                         horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
                     ) {
                         TextButton(onClick = onDismiss) {
-                            Text("Cancel")
+                            Text(stringResource(R.string.action_cancel))
                         }
                         Button(
                             onClick = { onSave(profile?.name.orEmpty(), editedValues) },
                             enabled = baseState.policies.isNotEmpty(),
                         ) {
-                            Text("Apply custom values")
+                            Text(stringResource(R.string.tuner_apply_custom_values))
                         }
                     }
                 } else {
@@ -929,7 +928,7 @@ private fun ProfileEditorDialog(
                             ) {
                                 Icon(
                                     Icons.Rounded.Delete,
-                                    contentDescription = "Delete setup",
+                                    contentDescription = stringResource(R.string.tuner_delete_setup_desc),
                                     tint = MaterialTheme.colorScheme.error,
                                 )
                             }
@@ -938,13 +937,13 @@ private fun ProfileEditorDialog(
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             TextButton(onClick = onDismiss) {
-                                Text("Cancel")
+                                Text(stringResource(R.string.action_cancel))
                             }
                             Button(
                                 onClick = { onSave(profileName, editedValues) },
                                 enabled = profileName.isNotBlank() && baseState.policies.isNotEmpty(),
                             ) {
-                                Text("Save")
+                                Text(stringResource(R.string.action_save))
                             }
                         }
                     }
@@ -956,8 +955,8 @@ private fun ProfileEditorDialog(
     if (showDeleteConfirmation) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirmation = false },
-            title = { Text("Delete setup?") },
-            text = { Text("This setup is deleted for good.") },
+            title = { Text(stringResource(R.string.tuner_delete_setup_title)) },
+            text = { Text(stringResource(R.string.tuner_delete_setup_msg)) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -965,12 +964,12 @@ private fun ProfileEditorDialog(
                         onDelete()
                     },
                 ) {
-                    Text("Delete")
+                    Text(stringResource(R.string.tuner_action_delete))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirmation = false }) {
-                    Text("Cancel")
+                    Text(stringResource(R.string.action_cancel))
                 }
             },
         )
@@ -979,12 +978,12 @@ private fun ProfileEditorDialog(
 
 @Composable
 private fun EmptyState(state: TunerState) {
-    SectionCard(title = if (state.isLoading) "Scanning CPU Clusters" else "No CPU Clusters Found") {
+    SectionCard(title = if (state.isLoading) stringResource(R.string.tuner_scanning_clusters) else stringResource(R.string.tuner_no_clusters_title)) {
         Text(
             text = if (state.isLoading) {
-                "Scanning CPU clusters..."
+                stringResource(R.string.tuner_scanning_clusters)
             } else {
-                "No compatible CPU frequency clusters were found."
+                stringResource(R.string.tuner_no_clusters_desc)
             },
         )
     }
@@ -999,12 +998,12 @@ private fun PrimeBoostLimitRow(limited: Boolean, onToggle: (Boolean) -> Unit) {
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
             Text(
-                text = "Limit Prime core boost",
+                text = stringResource(R.string.tuner_limit_prime_boost),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
-                text = "Caps the top frequency bin — trades peak spikes for cooler, sustained performance.",
+                text = stringResource(R.string.tuner_limit_prime_boost_desc),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1014,23 +1013,18 @@ private fun PrimeBoostLimitRow(limited: Boolean, onToggle: (Boolean) -> Unit) {
 }
 
 /** Friendly role + one-line caption for a CPU cluster (or the GPU), by order and core count. */
+@Composable
 private fun clusterRole(policy: CpuPolicyInfo, policies: List<CpuPolicyInfo>): Pair<String, String?> {
-    if (policy.isGpu) return "GPU" to null
+    if (policy.isGpu) return stringResource(R.string.tune_gpu) to null
     val cpu = policies.filterNot { it.isGpu }.sortedBy { it.id }
     val n = cpu.size
     val idx = cpu.indexOfFirst { it.id == policy.id }
-    if (n <= 1 || idx < 0) return "CPU" to "Main processor cores"
-    val name = when (idx) {
-        0 -> "Efficiency"
-        n - 1 -> "Prime"
-        else -> "Performance"
+    if (n <= 1 || idx < 0) return stringResource(R.string.tuner_cluster_cpu) to stringResource(R.string.tuner_cluster_cpu_cap)
+    return when (idx) {
+        0 -> stringResource(R.string.tuner_cluster_efficiency) to stringResource(R.string.tuner_cluster_efficiency_cap)
+        n - 1 -> stringResource(R.string.tuner_cluster_prime) to if (policy.cpuIds.size <= 1) stringResource(R.string.tuner_cluster_prime_single_cap) else stringResource(R.string.tuner_cluster_prime_multi_cap)
+        else -> stringResource(R.string.tuner_cluster_perf) to stringResource(R.string.tuner_cluster_perf_cap)
     }
-    val caption = when (name) {
-        "Efficiency" -> "Light-load cores for battery life"
-        "Prime" -> if (policy.cpuIds.size <= 1) "Single big core for peak speed" else "Big cores for peak speed"
-        else -> "Mid cores for sustained load"
-    }
-    return name to caption
 }
 
 @Composable
@@ -1100,7 +1094,7 @@ private fun PolicyCard(
                 shape = RoundedCornerShape(999.dp),
             ) {
                 Text(
-                    text = "Current ${formatFrequency(actualValue, boosted = policy.isBoosted(actualValue))}",
+                    text = stringResource(R.string.tuner_current_freq_fmt, formatFrequency(actualValue, boosted = policy.isBoosted(actualValue))),
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     style = MaterialTheme.typography.labelMedium,
                     color = if (actualSatisfiesSelected) {

@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -51,6 +52,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.kei.pulse.R
 import com.kei.pulse.data.TelemetrySnapshot
 import com.kei.pulse.model.OverlayElement
 import com.kei.pulse.model.OverlayPreset
@@ -212,7 +214,7 @@ private fun FloatingPanel(
                 if (!config.locked) UnlockedControls(onCyclePreset, onToggleLock)
                 if (full) FullPanel(stats, config.elements) else DetailedPanel(stats, config.elements)
                 // The thermal warning is always shown when tripped, regardless of which items are toggled.
-                if (isThrottling(stats.telemetry)) NotePill("THERMAL · DEVICE IS HOT", s.hot)
+                if (isThrottling(stats.telemetry)) NotePill(stringResource(R.string.osd_thermal_hot), s.hot)
             }
         }
     }
@@ -289,7 +291,7 @@ private fun DockedBar(
                     maxLines = 1,
                 )
             }
-            if (isThrottling(t)) NotePill("THERMAL", s.hot)
+            if (isThrottling(t)) NotePill(stringResource(R.string.osd_thermal), s.hot)
             if (!config.locked) UnlockedControls(onCyclePreset, onToggleLock, includeDrag = false)
         }
     }
@@ -665,14 +667,14 @@ private fun FooterStrip(stats: OverlayStats, els: Set<OverlayElement>, s: PulseS
 @Composable
 private fun CapsLine(a: AutoTdpReadout, s: PulseStyle) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("CAPS", style = osdLabel(9.sp, s.inkDim))
+        Text(stringResource(R.string.osd_caps), style = osdLabel(9.sp, s.inkDim))
         Text(
             "CPU ${a.cpuClusters.joinToString(" ") { "${it.capPercent}%" }}" + (a.gpuCapPercent?.let { " · GPU $it%" } ?: ""),
             style = osdMeta(11.sp, if ((a.cpuClusters.minOfOrNull { it.capPercent } ?: 100) < 100) s.good else s.ink),
             maxLines = 1,
             modifier = Modifier.weight(1f),
         )
-        if (a.primeParked) Text("PARK", style = osdLabel(9.sp, s.good))
+        if (a.primeParked) Text(stringResource(R.string.osd_park), style = osdLabel(9.sp, s.good))
         Text(if (a.learned) "LRN ✓" else "LRN ${a.learningPercent}%", style = osdLabel(9.sp, s.inkDim))
     }
 }
@@ -704,9 +706,9 @@ private fun NotePill(text: String, color: Color) {
 private fun UnlockedControls(onCyclePreset: () -> Unit, onToggleLock: () -> Unit, includeDrag: Boolean = true) {
     val s = LocalPulseStyle.current
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (includeDrag) Text("✥ DRAG", style = osdLabel(9.sp, s.inkDim))
-        ControlChip("⤢ LAYOUT", onCyclePreset)
-        ControlChip("🔒 LOCK", onToggleLock)
+        if (includeDrag) Text(stringResource(R.string.osd_drag), style = osdLabel(9.sp, s.inkDim))
+        ControlChip(stringResource(R.string.osd_layout), onCyclePreset)
+        ControlChip(stringResource(R.string.osd_lock), onToggleLock)
     }
 }
 

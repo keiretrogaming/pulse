@@ -46,12 +46,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kei.pulse.R
 import com.kei.pulse.data.FanController
 import com.kei.pulse.model.FanCurve
 import com.kei.pulse.model.FanCurveEditing
@@ -100,7 +102,7 @@ fun FanPage(
             FanPageHeader(mode, editor, liveTempC, liveDutyPercent, onClose, backFocus)
             val modes = FanController.MODES.filter { it.value != FanController.CUSTOM || editor != null }
             PSegmented(
-                options = modes.map { Seg(it.label) },
+                options = modes.map { Seg(fanModeLabel(it.value)) },
                 selected = modes.indexOfFirst { it.value == mode },
                 onSelect = { onSelectMode(modes[it].value) },
                 fill = true,
@@ -111,10 +113,10 @@ fun FanPage(
                 PCard(Modifier.fillMaxWidth()) {
                     Text(fanModeBlurb(mode), style = bodyStyle(14.sp, s.ink))
                     if (editor != null) {
-                        Text("Pick Custom to hold a temperature or draw your own curve.", style = metaStyle(12.5.sp))
+                        Text(stringResource(R.string.fan_pick_custom_hint), style = metaStyle(12.5.sp))
                     }
                     Text(
-                        "AutoTDP uses the fan mode you pick here.",
+                        stringResource(R.string.fan_autotdp_hint),
                         style = metaStyle(12.5.sp),
                     )
                 }
@@ -124,15 +126,25 @@ fun FanPage(
     }
 }
 
+@Composable
+private fun fanModeLabel(mode: Int?): String = when (mode) {
+    FanController.SILENT -> stringResource(R.string.fan_mode_silent)
+    FanController.SMART -> if (FanController.hardware.hasVendorModes) stringResource(R.string.fan_mode_smart) else stringResource(R.string.fan_mode_ayaneo)
+    FanController.SPORT -> stringResource(R.string.fan_mode_sport)
+    FanController.CUSTOM -> stringResource(R.string.fan_mode_custom)
+    else -> FanController.labelFor(mode)
+}
+
+@Composable
 private fun fanModeBlurb(mode: Int?): String = when (mode) {
-    FanController.SILENT -> "Silent: the device's own quiet fan curve. Lowest noise; the chip runs warmer."
+    FanController.SILENT -> stringResource(R.string.fan_desc_silent)
     FanController.SMART -> if (FanController.hardware.hasVendorModes) {
-        "Smart: the device's own automatic fan curve, as it ships."
+        stringResource(R.string.fan_desc_smart)
     } else {
-        "AYANEO: the fan mode you picked in AYANEO's own settings. PULSE leaves the fan to it."
+        stringResource(R.string.fan_desc_ayaneo)
     }
-    FanController.SPORT -> "Sport: the device's fastest fan curve. Coolest, and loudest."
-    else -> "The device's own fan setting."
+    FanController.SPORT -> stringResource(R.string.fan_desc_sport)
+    else -> stringResource(R.string.fan_desc_default)
 }
 
 @Composable
@@ -148,7 +160,7 @@ private fun FanPageHeader(
     Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(
             Icons.AutoMirrored.Rounded.ArrowBack,
-            contentDescription = "Back to Tune",
+            contentDescription = stringResource(R.string.fan_back_to_tune),
             tint = s.ink,
             modifier = Modifier
                 .padding(end = 14.dp)
@@ -159,19 +171,19 @@ private fun FanPageHeader(
                 .clickable(onClick = onClose),
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("Fan", style = numStyle(24.sp, s.ink).copy(fontFamily = s.title, fontWeight = FontWeight.Bold))
+            Text(stringResource(R.string.fan_title), style = numStyle(24.sp, s.ink).copy(fontFamily = s.title, fontWeight = FontWeight.Bold))
             val sub = when {
-                mode == FanController.CUSTOM && editor?.smartEnabled == true -> "Custom · holding ${editor.targetTempC} °C"
-                mode == FanController.CUSTOM && editor != null -> "Custom · your curve"
-                else -> FanController.labelFor(mode)
+                mode == FanController.CUSTOM && editor?.smartEnabled == true -> stringResource(R.string.fan_custom_hold_fmt, editor.targetTempC)
+                mode == FanController.CUSTOM && editor != null -> stringResource(R.string.fan_custom_curve)
+                else -> fanModeLabel(mode)
             }
             FitText(sub, metaStyle(13.sp))
         }
         Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(horizontal = 16.dp)) {
             Text(liveTempC?.let { "$it °C" } ?: "— °C", style = numStyle(20.sp, s.ink))
-            Text("fan ${liveDutyPercent?.let { "$it %" } ?: "—"}", style = metaStyle(12.sp))
+            Text(stringResource(R.string.fan_duty_label_fmt, liveDutyPercent?.let { "$it %" } ?: "—"), style = metaStyle(12.sp))
         }
-        GhostButton("Done", onClose)
+        GhostButton(stringResource(R.string.fan_done), onClose)
     }
 }
 
@@ -191,14 +203,14 @@ private fun CustomFan(editor: FanCurveEditorBindings, liveTempC: Int?, liveDutyP
             if (editor.smartEnabled) {
                 TargetTemp(editor)
             } else {
-                SectionTitle("Curve")
+                SectionTitle(stringResource(R.string.fan_curve_label))
                 FanCurveGraph(pointsState, biasState, editor.onCurveChange, liveTempC, liveDutyPercent, Modifier.fillMaxWidth().height(230.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Fan %  ↑", style = metaStyle(11.5.sp))
-                    Text("Temperature °C  →", style = metaStyle(11.5.sp))
+                    Text(stringResource(R.string.fan_axis_pct), style = metaStyle(11.5.sp))
+                    Text(stringResource(R.string.fan_axis_temp), style = metaStyle(11.5.sp))
                 }
                 Text(
-                    "Drag a point to shape the curve, tap an empty spot to add one, drag a point off the bottom to remove it.",
+                    stringResource(R.string.fan_curve_hint),
                     style = metaStyle(12.sp),
                 )
             }
@@ -224,7 +236,7 @@ private fun ColumnScope.TargetTemp(editor: FanCurveEditorBindings) {
     val s = LocalPulseStyle.current
     var target by remember { mutableFloatStateOf(editor.targetTempC.toFloat()) }
     LaunchedEffect(editor.targetTempC) { target = editor.targetTempC.toFloat() }
-    SectionTitle("Target temperature")
+    SectionTitle(stringResource(R.string.fan_target_temp))
     Text("${target.roundToInt()} °C", style = numStyle(40.sp, s.accentBright))
     Slider(
         value = target,
@@ -233,10 +245,9 @@ private fun ColumnScope.TargetTemp(editor: FanCurveEditorBindings) {
         valueRange = FanTempController.TARGET_MIN_C.toFloat()..FanTempController.TARGET_MAX_C.toFloat(),
         modifier = Modifier.pulseFocusRing(RoundedCornerShape(50)),
     )
-    EndLabels("Cooler · louder", "Quieter · warmer")
+    EndLabels(stringResource(R.string.fan_cooler_louder), stringResource(R.string.fan_quieter_warmer))
     Text(
-        "The fan holds the chip at this temperature with the least speed it can: silent while it's cool, ramping " +
-            "only as much as it needs for each game and room.",
+        stringResource(R.string.fan_hold_desc),
         style = metaStyle(12.5.sp),
     )
 }
@@ -247,10 +258,10 @@ private fun ColumnScope.FanSettings(editor: FanCurveEditorBindings, biasState: M
     val s = LocalPulseStyle.current
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("Hold a temperature", style = bodyStyle(15.sp, s.ink, FontWeight.SemiBold))
+            Text(stringResource(R.string.fan_hold_temp), style = bodyStyle(15.sp, s.ink, FontWeight.SemiBold))
             Text(
-                if (editor.smartEnabled) "On: the fan holds the target with the least speed it can."
-                else "Off: the fan follows your curve.",
+                if (editor.smartEnabled) stringResource(R.string.fan_hold_on_desc)
+                else stringResource(R.string.fan_hold_off_desc),
                 style = metaStyle(12.5.sp),
             )
         }
@@ -259,26 +270,29 @@ private fun ColumnScope.FanSettings(editor: FanCurveEditorBindings, biasState: M
     }
     // GitHub #27 asked which sensor this follows. Say it, and say what overrides it.
     Text(
-        "Follows the hotter of the CPU and GPU. Never runs below 45 % while Android reports it is throttling.",
+        stringResource(R.string.fan_sensor_note),
         style = metaStyle(12.sp),
     )
     // The system fan tile is the device maker's and can't be relabelled: it has no name for the manual mode PULSE
     // drives the fan in, and reads Smart while PULSE rests the fan on the device's own curve (Odin 3, 2026-11-26).
     Text(
         if (FanController.hardware.hasVendorModes) {
-            "In the pull-down menu, the system fan tile shows Smart while PULSE rests the fan on a cool chip, and no " +
-                "mode while PULSE drives it."
+            stringResource(R.string.fan_sys_tile_vendor)
         } else {
             // AYANEO: there is no fan tile; AYANEO's own fan setting runs the fan whenever PULSE rests it.
-            "On a cool chip PULSE rests the fan on the mode you picked in AYANEO's own settings, and takes it back as " +
-                "the chip warms."
+            stringResource(R.string.fan_sys_tile_ayaneo)
         },
         style = metaStyle(12.sp),
     )
     if (!editor.smartEnabled) {
         // Cooler / Quieter: shifts the whole curve up (cooler, louder) or down (quieter, warmer).
         val bias = biasState.value
-        ValueRow("Curve offset", if (bias == 0) "none" else if (bias > 0) "+$bias cooler" else "$bias quieter")
+        val biasLabel = when {
+            bias == 0 -> stringResource(R.string.fan_offset_none)
+            bias > 0 -> stringResource(R.string.fan_offset_cooler_fmt, bias)
+            else -> stringResource(R.string.fan_offset_quieter_fmt, bias)
+        }
+        ValueRow(stringResource(R.string.fan_curve_offset), biasLabel)
         Slider(
             value = bias.toFloat(),
             onValueChange = { biasState.value = it.roundToInt() },
@@ -286,12 +300,12 @@ private fun ColumnScope.FanSettings(editor: FanCurveEditorBindings, biasState: M
             valueRange = -FanCurve.MAX_BIAS.toFloat()..FanCurve.MAX_BIAS.toFloat(),
             modifier = Modifier.pulseFocusRing(RoundedCornerShape(50)),
         )
-        EndLabels("Quieter", "Cooler")
+        EndLabels(stringResource(R.string.fan_quieter), stringResource(R.string.fan_cooler))
 
         // Response = how fast the fan ramps toward the curve. Lower = smoother and quieter, higher = snappier.
         var step by remember { mutableFloatStateOf(editor.responseStep.toFloat()) }
         LaunchedEffect(editor.responseStep) { step = editor.responseStep.toFloat() }
-        ValueRow("Response", "${step.roundToInt()} %/s")
+        ValueRow(stringResource(R.string.fan_response), "${step.roundToInt()} %/s")
         Slider(
             value = step,
             onValueChange = { step = it },
@@ -299,18 +313,17 @@ private fun ColumnScope.FanSettings(editor: FanCurveEditorBindings, biasState: M
             valueRange = FanCurve.MIN_SLEW.toFloat()..FanCurve.MAX_SLEW.toFloat(),
             modifier = Modifier.pulseFocusRing(RoundedCornerShape(50)),
         )
-        EndLabels("Smoother", "Snappier")
+        EndLabels(stringResource(R.string.fan_smoother), stringResource(R.string.fan_snappier))
 
         Spacer(Modifier.height(2.dp))
         GhostButton(
-            if (editor.calibrating) "Calibrating…" else "Auto-calibrate",
+            if (editor.calibrating) stringResource(R.string.fan_calibrating) else stringResource(R.string.fan_auto_calibrate),
             editor.onAutocalibrate,
             modifier = Modifier.fillMaxWidth(),
             enabled = !editor.calibrating,
         )
         Text(
-            "Learns this fan's real speed range and quietest useful point, anchored to your idle temperature, and " +
-                "rebuilds the curve.",
+            stringResource(R.string.fan_calibrate_desc),
             style = metaStyle(12.sp),
         )
     }
