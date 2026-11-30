@@ -30,10 +30,12 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kei.pulse.R
 import com.kei.pulse.data.AutoTuneController
 import com.kei.pulse.model.AutoTdpBias
 import com.kei.pulse.model.PerAppConfig
@@ -109,7 +111,7 @@ fun TilePanel(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            GhostButton("Open PULSE", onOpenApp)
+                            GhostButton(stringResource(R.string.tile_open_pulse), onOpenApp)
                         }
                         ModeTiles(
                             autoTdpOn = mode == TilePlan.Mode.AUTO_TDP,
@@ -152,13 +154,13 @@ private fun AutoTdpRow(
     val height = if (stacked) CONTROL_HEIGHT * 2 + ROW_GAP else CONTROL_HEIGHT
     Box(Modifier.fillMaxWidth().heightIn(min = height), contentAlignment = Alignment.CenterStart) {
         if (!shown) {
-            Text("Pick AutoTDP for a frame target and bias.", style = metaStyle(12.5.sp))
+            Text(stringResource(R.string.tile_pick_autotdp_hint), style = metaStyle(12.5.sp))
             return@Box
         }
         val target: @Composable (Modifier) -> Unit = { m ->
-            Labelled("Target", m) {
+            Labelled(stringResource(R.string.tune_target), m) {
                 PSegmented(
-                    options = fpsOptions.map { Seg(PerAppConfig.fpsTargetLabel(it).removeSuffix(" fps")) },
+                    options = fpsOptions.map { Seg(PerAppConfig.fpsTargetLabel(it).removeSuffix(" fps").let { l -> if (l == "Max") stringResource(R.string.tune_fps_max) else l }) },
                     selected = fpsOptions.indexOf(fpsTarget),
                     onSelect = { onFpsTarget(fpsOptions[it]) },
                     fill = true,
@@ -166,10 +168,10 @@ private fun AutoTdpRow(
             }
         }
         val lean: @Composable (Modifier) -> Unit = { m ->
-            Labelled("Bias", m) {
+            Labelled(stringResource(R.string.tune_bias), m) {
                 PSegmented(
                     options = AutoTdpBias.entries.map {
-                        Seg(it.label, if (showWattCaps && !stacked) "${fmt0(AutoTuneController.powerCeilingW(it).toFloat())} W" else null)
+                        Seg(autoTdpBiasLabel(it), if (showWattCaps && !stacked) "${fmt0(AutoTuneController.powerCeilingW(it).toFloat())} W" else null)
                     },
                     selected = AutoTdpBias.entries.indexOf(bias),
                     onSelect = { onBias(AutoTdpBias.entries[it]) },

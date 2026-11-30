@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -53,6 +54,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.kei.pulse.R
 import com.kei.pulse.data.TelemetrySnapshot
 import com.kei.pulse.model.OverlayElement
 import com.kei.pulse.model.OverlayPreset
@@ -334,7 +336,7 @@ private fun DockedBar(
                     maxLines = 1,
                 )
             }
-            if (isThrottling(t)) NotePill("THERMAL", s.hot)
+            if (isThrottling(t)) NotePill(stringResource(R.string.osd_thermal), s.hot)
             if (!config.locked) UnlockedControls(onCyclePreset, onToggleLock, includeDrag = false)
         }
     }
@@ -809,9 +811,9 @@ private fun NotePill(text: String, color: Color) {
 private fun UnlockedControls(onCyclePreset: () -> Unit, onToggleLock: () -> Unit, includeDrag: Boolean = true) {
     val s = LocalPulseStyle.current
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (includeDrag) Text(if (s.eclipse) "DRAG" else "✥ DRAG", style = osdLabel(9.sp, s.inkDim))
-        ControlChip(if (s.eclipse) "LAYOUT" else "⤢ LAYOUT", onCyclePreset)
-        ControlChip(if (s.eclipse) "LOCK" else "🔒 LOCK", onToggleLock)
+        if (includeDrag) Text(stringResource(R.string.osd_drag), style = osdLabel(9.sp, s.inkDim))
+        ControlChip(stringResource(R.string.osd_layout), onCyclePreset)
+        ControlChip(stringResource(R.string.osd_lock), onToggleLock)
     }
 }
 

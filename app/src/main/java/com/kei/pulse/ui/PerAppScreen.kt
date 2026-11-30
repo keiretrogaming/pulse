@@ -39,10 +39,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
+import com.kei.pulse.R
 import com.kei.pulse.data.FanController
 import com.kei.pulse.model.AutoTdpBias
 import com.kei.pulse.model.PerAppConfig
@@ -128,18 +130,18 @@ fun PerAppScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             com.kei.pulse.ui.v2.ScreenTitle(
-                title = "Games",
-                subtitle = if (setUp == 0) "Per-game profiles" else "Per-game profiles · $setUp set up",
+                title = stringResource(R.string.games_title),
+                subtitle = if (setUp == 0) stringResource(R.string.games_subtitle) else stringResource(R.string.games_subtitle_setup_fmt, setUp),
             )
             Text(
-                text = "Tap a game to give it its own mode, frame target, fan and overlay. Games you've set up are listed first.",
+                text = stringResource(R.string.games_desc),
                 style = com.kei.pulse.ui.v2.metaStyle(13.sp),
             )
 
             val loaded = apps
             if (loaded == null) {
                 Text(
-                    text = "Loading apps…",
+                    text = stringResource(R.string.games_loading),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -148,7 +150,7 @@ fun PerAppScreen(
                 com.kei.pulse.ui.v2.PadTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search games and apps") },
+                    placeholder = { Text(stringResource(R.string.games_search_hint)) },
                     leadingIcon = {
                         androidx.compose.material3.Icon(
                             androidx.compose.material.icons.Icons.Rounded.Search,
@@ -232,21 +234,30 @@ fun PerAppScreen(
     }
 }
 
+@Composable
 private fun bindingSummary(config: PerAppConfig?, profiles: List<PerformanceProfile>): String {
-    if (config == null) return "Not configured"
+    if (config == null) return stringResource(R.string.games_not_configured)
     val parts = mutableListOf<String>()
     when {
         config.profileBinding == null -> {}
-        PerAppConfig.isAuto(config.profileBinding) ->
-            parts += "AutoTDP" + (config.fpsTarget?.let { " ${PerAppConfig.fpsTargetLabel(it)}" + if (it > 0) " fps" else "" } ?: "") +
-                when (config.aggressivePark) { true -> " · Park"; false -> " · No-park"; null -> "" }
-        else -> PerAppConfig.tierFromBinding(config.profileBinding)?.let { parts += it.label }
-            ?: run { parts += profiles.firstOrNull { it.id == config.profileBinding }?.name ?: "Saved setup" }
+        PerAppConfig.isAuto(config.profileBinding) -> {
+            val fpsText = config.fpsTarget?.let {
+                if (it > 0) " ${PerAppConfig.fpsTargetLabel(it)} fps" else " ${stringResource(R.string.tune_fps_max)}"
+            } ?: ""
+            val parkText = when (config.aggressivePark) {
+                true -> " · ${stringResource(R.string.games_chip_park)}"
+                false -> " · ${stringResource(R.string.games_chip_no_park)}"
+                null -> ""
+            }
+            parts += "AutoTDP$fpsText$parkText"
+        }
+        else -> PerAppConfig.tierFromBinding(config.profileBinding)?.let { parts += com.kei.pulse.ui.v2.powerTierLabel(it) }
+            ?: run { parts += profiles.firstOrNull { it.id == config.profileBinding }?.name ?: stringResource(R.string.games_saved_setup) }
     }
-    config.fanMode?.let { parts += "Fan ${FanController.labelFor(it)}" }
+    config.fanMode?.let { parts += "${stringResource(R.string.fan_title)} ${com.kei.pulse.ui.v2.fanModeLabelShared(it)}" }
     // Refresh rate only matters for non-AutoTDP bindings (AutoTDP forces max).
     if (!PerAppConfig.isAuto(config.profileBinding)) config.refreshRateHz?.let { parts += "${it}Hz" }
-    return if (parts.isEmpty()) "Not configured" else parts.joinToString(" · ")
+    return if (parts.isEmpty()) stringResource(R.string.games_not_configured) else parts.joinToString(" · ")
 }
 
 /** "3h 51m" style runtime from a full battery at the given sustained draw. */
@@ -314,7 +325,7 @@ private fun PerAppRow(
                 // warm-started next launch — so it starts already tuned instead of re-discovering from scratch.
                 tuned?.let {
                     Text(
-                        text = if (it) "✓ tuned" else "learning…",
+                        text = if (it) stringResource(R.string.games_tuned) else stringResource(R.string.games_learning),
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = if (it) accent else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -330,7 +341,7 @@ private fun PerAppRow(
             if (drawW > 0f) {
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = String.format(java.util.Locale.US, "%.1f W avg", drawW),
+                        text = stringResource(R.string.games_avg_w_fmt, drawW),
                         style = com.kei.pulse.ui.v2.numStyle(15.sp, st.ink).copy(fontWeight = FontWeight.SemiBold),
                         maxLines = 1,
                     )
@@ -395,18 +406,18 @@ private fun PerAppConfigDialog(
                 modifier = Modifier.padScroll(dialogScroll, leavesAtEnds = true).verticalScroll(dialogScroll),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                DialogGroupLabel("PROFILE")
+                DialogGroupLabel(stringResource(R.string.games_group_profile))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    DialogChip("None", profileBinding == null) { profileBinding = null }
+                    DialogChip(stringResource(R.string.games_chip_none), profileBinding == null) { profileBinding = null }
                     DialogChip("AutoTDP", PerAppConfig.isAuto(profileBinding)) {
                         profileBinding = PerAppConfig.AUTO_BINDING
                     }
                     PowerTier.entries.forEach { tier ->
                         val binding = PerAppConfig.tierBinding(tier)
-                        DialogChip(tier.label, profileBinding == binding) { profileBinding = binding }
+                        DialogChip(com.kei.pulse.ui.v2.powerTierLabel(tier), profileBinding == binding) { profileBinding = binding }
                     }
                     profiles
                         .filter { it.source != ProfileSource.VIRTUAL || it.id == ProfileStateResolver.STOCK_PROFILE_ID }
@@ -420,14 +431,14 @@ private fun PerAppConfigDialog(
                 // AutoTDP uses the global fan choice; the per-app fan picker is hidden for it until the
                 // service layer supports per-app fan overrides during AutoTDP.
                 if (!PerAppConfig.isAuto(profileBinding)) {
-                    DialogGroupLabel("FAN")
+                    DialogGroupLabel(stringResource(R.string.games_group_fan))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        DialogChip("Default", fanMode == null) { fanMode = null }
+                        DialogChip(stringResource(R.string.games_chip_default), fanMode == null) { fanMode = null }
                         FanController.MODES.forEach { mode ->
-                            DialogChip(mode.label, fanMode == mode.value) { fanMode = mode.value }
+                            DialogChip(com.kei.pulse.ui.v2.fanModeLabelShared(mode.value), fanMode == mode.value) { fanMode = mode.value }
                         }
                     }
                 }
@@ -435,70 +446,67 @@ private fun PerAppConfigDialog(
                 if (PerAppConfig.isAuto(profileBinding)) {
                     // AutoTDP owns the refresh rate (pins the panel to max), so the user picks an FPS
                     // target instead — AutoTDP trims clocks to hold it.
-                    DialogGroupLabel("FPS TARGET")
+                    DialogGroupLabel(stringResource(R.string.games_group_fps_target))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         fpsOptions.forEach { target ->
-                            DialogChip(PerAppConfig.fpsTargetLabel(target), fpsTarget == target) {
+                            val lbl = if (target <= 0) stringResource(R.string.tune_fps_max) else PerAppConfig.fpsTargetLabel(target)
+                            DialogChip(lbl, fpsTarget == target) {
                                 fpsTarget = target
                             }
                         }
                     }
                     // Aggressive core parking is part of the AutoTDP algorithm, so it's set per app here.
-                    DialogGroupLabel("AGGRESSIVE PARK")
+                    DialogGroupLabel(stringResource(R.string.games_group_aggressive_park))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        DialogChip("On", aggressivePark) { aggressivePark = true }
-                        DialogChip("Off", !aggressivePark) { aggressivePark = false }
+                        DialogChip(stringResource(R.string.games_chip_on), aggressivePark) { aggressivePark = true }
+                        DialogChip(stringResource(R.string.games_chip_off), !aggressivePark) { aggressivePark = false }
                     }
-                    DialogGroupLabel("BIAS")
+                    DialogGroupLabel(stringResource(R.string.games_group_bias))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        DialogChip("Inherit", bias == null) { bias = null }
+                        DialogChip(stringResource(R.string.games_chip_inherit), bias == null) { bias = null }
                         AutoTdpBias.entries.forEach { b ->
-                            DialogChip(b.label, bias == b) { bias = b }
+                            DialogChip(com.kei.pulse.ui.v2.autoTdpBiasLabel(b), bias == b) { bias = b }
                         }
                     }
                 } else {
-                    DialogGroupLabel("REFRESH RATE")
+                    DialogGroupLabel(stringResource(R.string.games_group_refresh_rate))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        DialogChip("Default", refreshRate == null) { refreshRate = null }
+                        DialogChip(stringResource(R.string.games_chip_default), refreshRate == null) { refreshRate = null }
                         refreshChips.forEach { hz ->
                             DialogChip("$hz Hz", refreshRate == hz) { refreshRate = hz }
                         }
                     }
                 }
 
-                DialogGroupLabel("OVERLAY")
+                DialogGroupLabel(stringResource(R.string.games_group_overlay))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    DialogChip("Default", overlay == null) { overlay = null }
-                    DialogChip("Show", overlay == true) { overlay = true }
-                    DialogChip("Hide", overlay == false) { overlay = false }
+                    DialogChip(stringResource(R.string.games_chip_default), overlay == null) { overlay = null }
+                    DialogChip(stringResource(R.string.games_chip_show), overlay == true) { overlay = true }
+                    DialogChip(stringResource(R.string.games_chip_hide), overlay == false) { overlay = false }
                 }
                 Text(
-                    text = "Whether the in-game overlay draws over this app. Default follows your overlay settings; " +
-                        "it never turns the overlay on if it is switched off in Settings.",
+                    text = stringResource(R.string.games_overlay_desc),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
                 Text(
-                    text = "Applied when you open this app, and your settings come back when you leave it. \"Default\" leaves that control alone. " +
-                        "AutoTDP runs the panel at its highest refresh rate and trims the CPU and GPU to hold your FPS target at the " +
-                        "lowest power, with the fan mode you pick on the Tune page. Custom uses your own limits; for limits only this " +
-                        "app uses, save a setup under Custom on the Tune page and pick it here.",
+                    text = stringResource(R.string.games_dialog_desc),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -528,18 +536,18 @@ private fun PerAppConfigDialog(
                     overlay,
                 )
             }) {
-                Text("Save")
+                Text(stringResource(R.string.action_save))
             }
         },
         dismissButton = {
             Row {
                 if (existing != null) {
                     TextButton(onClick = onRemove) {
-                        Text("Remove")
+                        Text(stringResource(R.string.action_remove))
                     }
                 }
                 TextButton(onClick = onDismiss) {
-                    Text("Cancel")
+                    Text(stringResource(R.string.action_cancel))
                 }
             }
         },

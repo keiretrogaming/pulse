@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -63,6 +64,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kei.pulse.R
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.kei.pulse.model.DeviceSpecs
@@ -236,16 +238,16 @@ private fun Hood(
         ) {
             Row(verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ScreenTitle("Under the Hood", report?.deviceName)
+                    ScreenTitle(stringResource(R.string.device_title), report?.deviceName)
                     Text(
-                        report?.summary ?: if (report == null) "Reading this device…" else "Your unit, not the box",
+                        report?.summary ?: if (report == null) stringResource(R.string.device_reading) else stringResource(R.string.device_subtitle),
                         style = metaStyle(13.sp),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Spacer(Modifier.width(12.dp))
-                KeyButton("Y", "Spec sheet", onOpenSheet, Modifier.focusRequester(sheetButton))
+                KeyButton("Y", stringResource(R.string.device_spec_sheet), onOpenSheet, Modifier.focusRequester(sheetButton))
             }
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val tiles = @Composable { t: Tile, m: Modifier ->
@@ -296,11 +298,11 @@ private fun HoodTileFor(
     modifier: Modifier,
 ) {
     when (t) {
-        Tile.BATTERY -> HoodTile("Battery health", live = false, selected, onSelect, modifier, hero = true) { BatteryBody(report?.battery, live) }
-        Tile.STORAGE -> HoodTile("Storage wear", live = false, selected, onSelect, modifier) { StorageBody(report, fixed) }
-        Tile.CHARGING -> HoodTile("Charging", live = true, selected, onSelect, modifier) { ChargingBody(report, live) }
-        Tile.DISPLAY -> HoodTile("Display", live = true, selected, onSelect, modifier) { DisplayBody(fixed, live) }
-        Tile.COOLING -> HoodTile("Cooling", live = true, selected, onSelect, modifier) { CoolingBody(live) }
+        Tile.BATTERY -> HoodTile(stringResource(R.string.device_battery_health), live = false, selected, onSelect, modifier, hero = true) { BatteryBody(report?.battery, live) }
+        Tile.STORAGE -> HoodTile(stringResource(R.string.device_storage_wear), live = false, selected, onSelect, modifier) { StorageBody(report, fixed) }
+        Tile.CHARGING -> HoodTile(stringResource(R.string.device_charging), live = true, selected, onSelect, modifier) { ChargingBody(report, live) }
+        Tile.DISPLAY -> HoodTile(stringResource(R.string.device_display), live = true, selected, onSelect, modifier) { DisplayBody(fixed, live) }
+        Tile.COOLING -> HoodTile(stringResource(R.string.device_cooling), live = true, selected, onSelect, modifier) { CoolingBody(live) }
     }
 }
 
@@ -325,7 +327,7 @@ private fun HoodTile(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 role = Role.Button,
-                onClickLabel = "Explain",
+                onClickLabel = stringResource(R.string.device_explain),
                 onClick = onSelect,
             ),
         hero = hero,
@@ -347,7 +349,7 @@ private fun LiveTag() {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(5.dp).background(s.accent, CircleShape))
         Spacer(Modifier.width(4.dp))
-        Text("LIVE", style = labelStyle(7.5.sp, s.accent, 0.16f))
+        Text(stringResource(R.string.device_live), style = labelStyle(7.5.sp, s.accent, 0.16f))
     }
 }
 
@@ -402,7 +404,7 @@ private fun ColumnScope.BatteryBody(b: DeviceSpecs.Battery?, live: DeviceSpecs.L
         }
     }
     Text(
-        if (b != null) "of its design capacity" else "This battery's fuel gauge doesn't report its capacity.",
+        if (b != null) stringResource(R.string.device_of_design_cap) else stringResource(R.string.device_no_fuel_gauge),
         style = bodyStyle(12.5.sp, s.ink.copy(alpha = 0.85f)),
         maxLines = 2,
     )
@@ -412,18 +414,18 @@ private fun ColumnScope.BatteryBody(b: DeviceSpecs.Battery?, live: DeviceSpecs.L
             Spacer(Modifier.width(7.dp))
             Text(
                 when (b.health) {
-                    Health.GOOD -> "HEALTHY"
-                    Health.FAIR -> "SOME WEAR"
-                    Health.POOR -> "WORN"
+                    Health.GOOD -> stringResource(R.string.device_healthy)
+                    Health.FAIR -> stringResource(R.string.device_some_wear)
+                    Health.POOR -> stringResource(R.string.device_worn)
                 },
                 style = labelStyle(9.sp, color, 0.24f),
             )
         }
         HealthBar(b, Modifier.padding(top = 8.dp))
         Row(Modifier.padding(top = 6.dp)) {
-            Text("${DeviceSpecs.group(b.fullMah.toLong())} mAh now", style = bodyStyle(12.sp, s.ink.copy(alpha = 0.85f)), modifier = Modifier.weight(1f), maxLines = 1)
+            Text(stringResource(R.string.device_now_mah_fmt, DeviceSpecs.group(b.fullMah.toLong())), style = bodyStyle(12.sp, s.ink.copy(alpha = 0.85f)), modifier = Modifier.weight(1f), maxLines = 1)
             if (b.wornMah > 0) {
-                Text("${DeviceSpecs.group(b.wornMah.toLong())} mAh worn", style = bodyStyle(12.sp, s.warn), maxLines = 1)
+                Text(stringResource(R.string.device_worn_mah_fmt, DeviceSpecs.group(b.wornMah.toLong())), style = bodyStyle(12.sp, s.warn), maxLines = 1)
             }
         }
     }
@@ -431,10 +433,10 @@ private fun ColumnScope.BatteryBody(b: DeviceSpecs.Battery?, live: DeviceSpecs.L
     Box(Modifier.fillMaxWidth().height(1.dp).background(s.hairline))
     Column(Modifier.padding(top = 7.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         if (b != null) {
-            TileFoot("Design capacity", "${DeviceSpecs.group(b.designMah.toLong())} mAh")
-            TileFoot("Charge cycles", b.cycles?.toString() ?: "—")
+            TileFoot(stringResource(R.string.device_design_cap), "${DeviceSpecs.group(b.designMah.toLong())} mAh")
+            TileFoot(stringResource(R.string.device_charge_cycles), b.cycles?.toString() ?: "—")
         }
-        TileFoot("Cell temperature", live.batteryTempC?.let { String.format(java.util.Locale.US, "%.1f °C", it) } ?: "—")
+        TileFoot(stringResource(R.string.device_cell_temp), live.batteryTempC?.let { String.format(java.util.Locale.US, "%.1f °C", it) } ?: "—")
     }
 }
 
@@ -486,7 +488,7 @@ private fun ColumnScope.StorageBody(report: DeviceSpecs.Report?, fixed: DeviceSp
     val w = report?.storage
     // The chip only counts wear in 10 % steps, so the headline is a word ("Nearly new"), the step sits beside the
     // meter, and the exact figure is what the filesystem has written since setup.
-    Headline(w?.word ?: "Not reported", if (w == null) s.inkDim else s.ink)
+    Headline(w?.word ?: stringResource(R.string.device_not_reported), if (w == null) s.inkDim else s.ink)
     if (w != null) {
         val color = s.healthColor(w.health)
         Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -508,7 +510,7 @@ private fun ColumnScope.StorageBody(report: DeviceSpecs.Report?, fixed: DeviceSp
     }
     Spacer(Modifier.weight(1f))
     val written = DeviceSpecs.written(fixed?.dataWrittenKb)
-    TileFoot(written?.let { "$it written since setup" } ?: report?.storageLine ?: "—")
+    TileFoot(written?.let { stringResource(R.string.device_written_fmt, it) } ?: report?.storageLine ?: "—")
 }
 
 @Composable
@@ -517,21 +519,21 @@ private fun ColumnScope.ChargingBody(report: DeviceSpecs.Report?, live: DeviceSp
     when {
         c == null -> Headline("—")
         !c.plugged -> {
-            Headline("Not plugged in")
-            TileNote("Plug in a charger to read its speed.")
+            Headline(stringResource(R.string.device_not_plugged_in))
+            TileNote(stringResource(R.string.device_plug_charger_hint))
         }
         c.full -> {
-            Headline("Full")
-            TileNote(chargerLine(c) ?: "On the charger")
+            Headline(stringResource(R.string.device_full))
+            TileNote(chargerLine(c) ?: stringResource(R.string.device_on_charger))
         }
         c.watts != null -> {
             // Live: what is coming in now. Under it, the charger's agreed speed ("USB PD · 27 W charger").
-            Headline("${fmt1(c.watts)} W in")
+            Headline(stringResource(R.string.device_watts_in_fmt, fmt1(c.watts)))
             TileNote(chargerLine(c) ?: "${fmt1(c.volts ?: 0f)} V × ${String.format(java.util.Locale.US, "%.2f", c.amps ?: 0f)} A")
         }
         else -> {
-            Headline(c.contractWatts?.let { "${fmt0(Math.round(it).toFloat())} W charger" } ?: "Charging")
-            TileNote(c.type ?: "The port doesn't report the charger's speed.")
+            Headline(c.contractWatts?.let { stringResource(R.string.device_watts_charger_fmt, fmt0(Math.round(it).toFloat())) } ?: stringResource(R.string.device_charging_default))
+            TileNote(c.type ?: stringResource(R.string.device_port_no_speed))
         }
     }
     Spacer(Modifier.weight(1f))
@@ -539,8 +541,9 @@ private fun ColumnScope.ChargingBody(report: DeviceSpecs.Report?, live: DeviceSp
 }
 
 /** "USB PD · 27 W charger": the charger's type and its agreed speed, whichever the port reports. */
+@Composable
 private fun chargerLine(c: DeviceSpecs.Charger): String? =
-    listOfNotNull(c.type, c.contractWatts?.let { "${fmt0(Math.round(it).toFloat())} W charger" })
+    listOfNotNull(c.type, c.contractWatts?.let { stringResource(R.string.device_watts_charger_fmt, fmt0(Math.round(it).toFloat())) })
         .joinToString(" · ").takeIf { it.isNotEmpty() }
 
 private fun volts(v: Float?): String = v?.let { fmt1(it) } ?: "—"
@@ -554,21 +557,25 @@ private fun ColumnScope.DisplayBody(fixed: DeviceSpecs.Fixed?, live: DeviceSpecs
     Headline(
         when {
             displays.isEmpty() -> "—"
-            displays.size > 1 && now.size > 1 -> "${now[0]} · ${now[1]} Hz now"
-            now.isNotEmpty() -> "${now[0]} Hz now"
+            displays.size > 1 && now.size > 1 -> stringResource(R.string.device_hz_now_dual_fmt, now[0], now[1])
+            now.isNotEmpty() -> stringResource(R.string.device_hz_now_fmt, now[0])
             else -> "—"
         },
     )
     val main = displays.firstOrNull()
     if (main != null) {
-        TileNote(DeviceSpecs.hzList(main.modesHz)?.let { "$it modes" } ?: "—")
+        TileNote(DeviceSpecs.hzList(main.modesHz)?.let { stringResource(R.string.device_modes_fmt, it) } ?: "—")
     }
     Spacer(Modifier.weight(1f))
     // One screen: its resolution and HDR on the foot. Two (the Thor): both resolutions; HDR is in the spec sheet.
     val hdr = main?.let { DeviceSpecs.hdrList(it.hdrTypes) }?.takeIf { it != "None declared" }
     TileFoot(
         when {
-            displays.size > 1 -> "Main ${DeviceSpecs.resolution(displays[0].widthPx, displays[0].heightPx) ?: "—"}, second ${DeviceSpecs.resolution(displays[1].widthPx, displays[1].heightPx) ?: "—"}"
+            displays.size > 1 -> stringResource(
+                R.string.device_dual_res_fmt,
+                DeviceSpecs.resolution(displays[0].widthPx, displays[0].heightPx) ?: "—",
+                DeviceSpecs.resolution(displays[1].widthPx, displays[1].heightPx) ?: "—",
+            )
             main != null -> listOfNotNull(DeviceSpecs.resolution(main.widthPx, main.heightPx), hdr).joinToString(" · ").ifEmpty { "—" }
             else -> "—"
         },
@@ -580,14 +587,14 @@ private fun ColumnScope.CoolingBody(live: DeviceSpecs.Live) {
     val pct = DeviceSpecs.fanPercent(live.fanDuty, live.fanPeriod)
     Headline(
         when {
-            pct == null -> "Fan —"
-            pct == 0 -> "Fan idle"
-            else -> "Fan at $pct %"
+            pct == null -> "${stringResource(R.string.fan_title)} —"
+            pct == 0 -> stringResource(R.string.device_fan_idle)
+            else -> stringResource(R.string.device_fan_at_fmt, pct)
         },
     )
     TileNote(
-        live.fanRpm?.let { "${DeviceSpecs.group(it.toLong())} RPM, from the fan's own sensor." }
-            ?: "Duty on the fan controller.",
+        live.fanRpm?.let { stringResource(R.string.device_fan_rpm_fmt, DeviceSpecs.group(it.toLong())) }
+            ?: stringResource(R.string.device_fan_duty_note),
     )
     Spacer(Modifier.weight(1f))
     TileFoot(
@@ -752,20 +759,20 @@ private fun SpecSheet(report: DeviceSpecs.Report?, state: DevicePageState, onClo
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            KeyButton("B", "Under the Hood", {
+            KeyButton("B", stringResource(R.string.device_title), {
                 state.keyDriven = false
                 onClose()
             })
             Spacer(Modifier.width(16.dp))
             Text(
-                if (s.capsTitles) "SPEC SHEET" else "Spec sheet",
+                if (s.capsTitles) stringResource(R.string.device_spec_sheet).uppercase() else stringResource(R.string.device_spec_sheet),
                 style = numStyle(24.sp, s.ink).copy(fontFamily = s.title, fontWeight = s.titleWeight),
                 maxLines = 1,
             )
             Spacer(Modifier.weight(1f))
             if (report != null) {
                 Text(
-                    "${report.totalRead} OF ${report.totalRows} READ FROM THIS DEVICE",
+                    stringResource(R.string.device_spec_count_fmt, report.totalRead, report.totalRows),
                     style = labelStyle(9.sp, s.inkDim, 0.2f),
                     maxLines = 1,
                 )
@@ -776,18 +783,18 @@ private fun SpecSheet(report: DeviceSpecs.Report?, state: DevicePageState, onClo
                 Modifier.width(176.dp).fillMaxHeight().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                ShoulderHint("L1", "Previous")
+                ShoulderHint("L1", stringResource(R.string.device_previous))
                 sections.forEachIndexed { i, sec ->
                     SectionTab(sec, i == state.section) {
                         state.keyDriven = false
                         state.section = i
                     }
                 }
-                ShoulderHint("R1", "Next")
+                ShoulderHint("R1", stringResource(R.string.device_next))
             }
             PCard(Modifier.weight(1f).fillMaxHeight(), padding = PaddingValues(horizontal = 16.dp, vertical = 12.dp), spacing = 8.dp, fillHeight = true) {
                 if (section == null) {
-                    Text("Reading this device…", style = bodyStyle(13.sp, s.inkDim))
+                    Text(stringResource(R.string.device_reading), style = bodyStyle(13.sp, s.inkDim))
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -796,7 +803,7 @@ private fun SpecSheet(report: DeviceSpecs.Report?, state: DevicePageState, onClo
                             modifier = Modifier.weight(1f),
                             maxLines = 1,
                         )
-                        Text("${section.read} OF ${section.rows.size} READ", style = labelStyle(8.5.sp, s.inkDim, 0.2f), maxLines = 1)
+                        Text(stringResource(R.string.device_section_count_fmt, section.read, section.rows.size), style = labelStyle(8.5.sp, s.inkDim, 0.2f), maxLines = 1)
                     }
                     Column(
                         // Room inside the scrolling part for the focus marks, which are drawn just outside a row.
@@ -879,7 +886,7 @@ private fun SpecRowItem(r: DeviceSpecs.Row, selected: Boolean, onSelect: () -> U
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 role = Role.Button,
-                onClickLabel = "Show the source",
+                onClickLabel = stringResource(R.string.device_show_source),
                 onClick = onSelect,
             )
             .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -899,13 +906,13 @@ private fun SpecRowItem(r: DeviceSpecs.Row, selected: Boolean, onSelect: () -> U
             } else {
                 Text("—", style = bodyStyle(13.sp, s.ink))
                 Spacer(Modifier.width(8.dp))
-                Text("NOT REPORTED", style = labelStyle(8.sp, s.warn, 0.22f), maxLines = 1)
+                Text(stringResource(R.string.device_not_reported).uppercase(), style = labelStyle(8.sp, s.warn, 0.22f), maxLines = 1)
             }
         }
         if (selected) {
             Row(Modifier.padding(top = 7.dp)) {
                 Text(
-                    if (r.value != null) "READ FROM" else "LOOKED IN",
+                    if (r.value != null) stringResource(R.string.device_read_from) else stringResource(R.string.device_looked_in),
                     style = labelStyle(8.sp, s.accent, 0.22f),
                     modifier = Modifier.width(132.dp).padding(top = 2.dp),
                 )

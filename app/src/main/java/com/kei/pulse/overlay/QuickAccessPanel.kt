@@ -64,10 +64,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import android.content.res.Resources
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import com.kei.pulse.R
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -218,21 +222,22 @@ private fun QuickAccessPanel(
         QuickAccessMemory.lastTab = tabIndex
     }
     val tab = tabs[tabIndex]
+    val res = LocalContext.current.resources
     // Every applied control flashes its confirmation in the footer (browsing==editing made a silent apply a
     // real incident; the flash makes each one visible). Sliders + scope flash their own way (null label).
     val dispatch: (QuickAccessAction) -> Unit = { a ->
         onAction(a)
-        flashLabel(a)?.let(showFlash)
+        flashLabel(res, a)?.let(showFlash)
     }
     // The live control list for the active tab. Rebuilt each recomposition off the current settings/perApp, so
     // selections + visibility (e.g. AutoTDP sub-controls) are always current.
     val items: List<NavItem> = when (tab) {
         QuickAccessTab.PERFORMANCE ->
-            performanceItems(stats, settings, perApp, fpsOptions, sliderLocal, pendingScope, { pendingScope = it }, showFlash, dispatch)
-        QuickAccessTab.FAN -> fanItems(settings, dispatch)
-        QuickAccessTab.RGB -> lightingItems(settings, dispatch)
-        QuickAccessTab.OVERLAY -> overlayItems(settings, dispatch)
-        QuickAccessTab.SYSTEM -> systemItems(stats, sliderLocal, dispatch)
+            performanceItems(res, stats, settings, perApp, fpsOptions, sliderLocal, pendingScope, { pendingScope = it }, showFlash, dispatch)
+        QuickAccessTab.FAN -> fanItems(res, settings, dispatch)
+        QuickAccessTab.RGB -> lightingItems(res, settings, dispatch)
+        QuickAccessTab.OVERLAY -> overlayItems(res, settings, dispatch)
+        QuickAccessTab.SYSTEM -> systemItems(res, stats, sliderLocal, dispatch)
     }
     // The intent collector is long-lived; rememberUpdatedState so it always sees the CURRENT list/tab (the
     // pointerInput/collector-captures-once gotcha).
@@ -368,8 +373,8 @@ private fun QuickAccessPanel(
             ) {
                 AppMark(size = 40.dp)
                 Column(Modifier.weight(1f)) {
-                    FitText("QUICK ACCESS", titleStyle)
-                    Text(tabTitle(tab), style = metaStyle(12.sp), maxLines = 1)
+                    FitText(stringResource(R.string.qa_title), titleStyle)
+                    Text(tabTitle(res, tab), style = metaStyle(12.sp), maxLines = 1)
                 }
                 readouts()
             }
@@ -401,7 +406,7 @@ private fun QuickAccessPanel(
                     )
                     TabButton(
                         icon = tabIcon(t),
-                        label = if (compact) tabTitle(t) else tabShort(t),
+                        label = if (compact) tabTitle(res, t) else tabShort(res, t),
                         selected = selectedTab,
                         showLabel = !compact || selectedTab,
                         modifier = Modifier.weight(weight),
@@ -464,15 +469,15 @@ private fun QuickAccessPanel(
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (largeFont) 6.dp else 12.dp)) {
-                ButtonHint("A", st.good, "Select")
-                ButtonHint("B", st.hot, "Close")
+                ButtonHint("A", st.good, stringResource(R.string.qa_hint_select))
+                ButtonHint("B", st.hot, stringResource(R.string.qa_hint_close))
                 // Compact: no room for the D-pad legend; the focus ring shows what ↑/↓ and ←/→ move.
                 if (compact) {
                     Spacer(Modifier.weight(1f))
                 } else {
-                    Text("↕ Move   ↔ Adjust", style = metaStyle(12.sp), maxLines = 1, modifier = Modifier.weight(1f))
+                    Text(stringResource(R.string.qa_hint_dpad), style = metaStyle(12.sp), maxLines = 1, modifier = Modifier.weight(1f))
                 }
-                GhostButton("Close", onClose)
+                GhostButton(stringResource(R.string.qa_hint_close), onClose)
             }
         }
     }
@@ -596,17 +601,18 @@ private fun tabIcon(tab: QuickAccessTab): ImageVector = when (tab) {
     QuickAccessTab.SYSTEM -> Icons.Rounded.LightMode
 }
 
-private fun tabShort(tab: QuickAccessTab): String = when (tab) {
-    QuickAccessTab.PERFORMANCE -> "Perf"
-    QuickAccessTab.FAN -> "Fan"
-    QuickAccessTab.RGB -> "RGB"
-    QuickAccessTab.OVERLAY -> "Overlay"
-    QuickAccessTab.SYSTEM -> "System"
+private fun tabShort(res: Resources, tab: QuickAccessTab): String = when (tab) {
+    QuickAccessTab.PERFORMANCE -> res.getString(R.string.qa_tab_perf_short)
+    QuickAccessTab.FAN -> res.getString(R.string.qa_tab_fan_short)
+    QuickAccessTab.RGB -> res.getString(R.string.qa_tab_rgb_short)
+    QuickAccessTab.OVERLAY -> res.getString(R.string.qa_tab_overlay_short)
+    QuickAccessTab.SYSTEM -> res.getString(R.string.qa_tab_system_short)
 }
 
 // ---- Per-tab control lists (pure builders; each NavItem carries its render + controller actions) ----
 
 private fun performanceItems(
+    res: Resources,
     stats: OverlayStats,
     settings: AppSettings,
     perApp: PerAppConfig?,
@@ -617,20 +623,11 @@ private fun performanceItems(
     onFlash: (String) -> Unit,
     onAction: (QuickAccessAction) -> Unit,
 ): List<NavItem> {
-    // "PROFILE: Per-Game | Global" — where the perf edits land. Per-Game reflects/edits the foreground game's
-    // per-app profile; Global reflects/edits the global default. COMMITTING the switch has real semantics
-    // (QuickAccessScope.scopeCommitPlan): Global deletes the game's profile, Per-Game creates one — so the
-    // control is A-commit (←/→ only moves a pending highlight; browsing can never delete a profile).
     val perGame = settings.quickAccessPerGameScope
     val autoOn = if (perGame) QuickAccessPerApp.effectiveAutoTdpOn(perApp, settings.autoTdpDefaultEnabled)
     else settings.autoTdpDefaultEnabled
-    // Per-Game with no profile = the game follows the global tier (GitHub #31), same as autoOn above.
     val tier = if (perGame) QuickAccessPerApp.effectiveTier(perApp, settings.activeTierLabel)
     else PowerTier.entries.firstOrNull { it.label == settings.activeTierLabel }
-    // Mode is a VERTICAL radio list (D-pad ↑/↓ moves between modes, A selects) — index 0 = AutoTDP, 1.. = the
-    // power tiers, exactly one filled. A wrapped horizontal chip row used to trap the cursor (you could only
-    // reach AutoTDP/AAA-Max with ←/→ and ↓ skipped the whole control); a radio list makes every mode reachable
-    // and matches the Deck. `selectedMode == -1` (explicit AUTO_OFF) simply shows no dot filled.
     val selectedMode = when {
         autoOn -> 0
         tier != null -> 1 + PowerTier.entries.indexOf(tier)
@@ -638,6 +635,7 @@ private fun performanceItems(
     }
     val items = mutableListOf<NavItem>()
     items += scopeNavItem(
+        res = res,
         committedIndex = if (perGame) 0 else 1,
         pending = pendingScope,
         hasProfile = perApp != null,
@@ -648,62 +646,46 @@ private fun performanceItems(
                 onAction(QuickAccessAction.SetScope(toPerGame))
                 onFlash(
                     when {
-                        toPerGame && perApp == null -> "Per-game profile created"
-                        toPerGame -> "Editing this game's profile"
-                        perApp != null -> "Profile removed — following Global"
-                        else -> "Following Global"
+                        toPerGame && perApp == null -> res.getString(R.string.qa_flash_profile_created)
+                        toPerGame -> res.getString(R.string.qa_flash_editing_game)
+                        perApp != null -> res.getString(R.string.qa_flash_profile_removed)
+                        else -> res.getString(R.string.qa_flash_following_global)
                     },
                 )
             }
             onPendingScope(null)
         },
     )
-    // The AutoTDP row names what it is holding (the 2.0 board): "Efficient · 60" once selected.
     val autoFps = if (perGame) QuickAccessPerApp.effectiveFps(perApp, settings.autoTdpFpsTarget) else settings.autoTdpFpsTarget
     val autoBias = if (perGame) QuickAccessPerApp.effectiveBias(perApp, settings.autoTdpBias) else settings.autoTdpBias
-    val autoTag = if (selectedMode == 0) "${biasLabel(autoBias)} · ${if (autoFps <= 0) "Max" else autoFps}" else "Holds your frame target"
+    val autoTag = if (selectedMode == 0) "${biasLabel(res, autoBias)} · ${if (autoFps <= 0) res.getString(R.string.tune_fps_max) else autoFps}" else res.getString(R.string.qa_autotdp_holds)
     items += modeRadioItem("AutoTDP", autoTag, selectedMode == 0) {
-        if (!autoOn) onAction(QuickAccessAction.ToggleAutoTdp) // selecting AutoTDP turns it on (never off)
+        if (!autoOn) onAction(QuickAccessAction.ToggleAutoTdp)
     }
     PowerTier.entries.forEachIndexed { i, t ->
-        items += modeRadioItem(t.label, t.tagline, selectedMode == i + 1) { onAction(QuickAccessAction.SetTier(t)) }
+        items += modeRadioItem(tierLabel(res, t), tierTagline(res, t), selectedMode == i + 1) { onAction(QuickAccessAction.SetTier(t)) }
     }
-    // "Stock — don't tune": the explicit hands-off mode. Per-game = the AUTO_OFF binding (sticks even when the
-    // global default is on — e.g. don't tune a benchmark); All-games = the global default off. Gives the old
-    // "nothing selected" state a real identity.
     val stockSelected = if (perGame) PerAppConfig.isAutoOff(perApp?.profileBinding) else !autoOn && tier == null
     items += modeRadioItem(
-        "Stock",
-        if (perGame) "Don't tune this game" else "No tuning by default",
+        res.getString(R.string.qa_stock),
+        if (perGame) res.getString(R.string.qa_stock_game_sub) else res.getString(R.string.qa_stock_global_sub),
         stockSelected,
     ) { if (!stockSelected) onAction(QuickAccessAction.SetStockMode) }
-    // Gate on the SELECTED MODE being Custom (AutoTDP outranks the tier, same precedence as the radio list) —
-    // gating on `tier` alone left these stuck open after picking AutoTDP in Global scope, because the global
-    // activeTierLabel stays "Custom" (it's never null) even while AutoTDP is the active mode.
-    // An AutoTDP session running on the game in front owns the clocks (it re-asserts its own caps every tick),
-    // so a Custom edit here could only be SAVED, never applied — and the game-exit restore then left the main
-    // screen showing that Power Target over the pre-game caps (C8, 2026-11-14 audit). User-chosen: show the
-    // rows, but disabled and saying why.
     val autoTdpOwnsClocks = stats.autoTdp != null
     if (!autoOn && tier == PowerTier.CUSTOM && autoTdpOwnsClocks) {
         val pt = if (settings.powerTargetEnabled) settings.powerTargetPercent else 100
-        items += lockedNavItem("Power target", "$pt%", AUTOTDP_OWNS_CLOCKS)
-        stats.gpuCapKhz?.let { items += lockedNavItem("GPU cap", "${it / 1000} MHz", AUTOTDP_OWNS_CLOCKS) }
+        items += lockedNavItem(res.getString(R.string.qa_power_target), "$pt%", AUTOTDP_OWNS_CLOCKS)
+        stats.gpuCapKhz?.let { items += lockedNavItem(res.getString(R.string.qa_gpu_cap), "${it / 1000} MHz", AUTOTDP_OWNS_CLOCKS) }
     } else if (!autoOn && tier == PowerTier.CUSTOM) {
-        // Custom's in-game levers (fixes "Custom shows nothing to tune"). Both edit the GLOBAL Custom tuning —
-        // they define the Custom tier itself; a per-game Custom binding references the same values.
-        // Power Target: 100% = uncapped. Value comes from settings (the reactive feed reflects it within ms).
         val pt = if (settings.powerTargetEnabled) settings.powerTargetPercent else 100
-        items += sliderNavItem("Power target", pt) { v ->
+        items += sliderNavItem(res.getString(R.string.qa_power_target), pt) { v ->
             onAction(QuickAccessAction.SetPowerTarget(v.coerceIn(QuickAccess.POWER_TARGET_MIN, QuickAccess.POWER_TARGET_MAX)))
         }
-        // GPU cap: steps through the Adreno's supported levels. The shown value is the LIVE device readback
-        // (stats.gpuCapKhz) with an optimistic local override so rapid steps chain from the intended level.
         val levels = stats.gpuLevels?.sorted()
         if (!levels.isNullOrEmpty()) {
             val cap = sliderLocal["gpucap"] ?: stats.gpuCapKhz ?: levels.last()
             val idx = levels.indices.minByOrNull { kotlin.math.abs(levels[it] - cap) } ?: levels.lastIndex
-            items += stepperNavItem("GPU cap", "${levels[idx] / 1000} MHz") { d ->
+            items += stepperNavItem(res.getString(R.string.qa_gpu_cap), "${levels[idx] / 1000} MHz") { d ->
                 val next = levels[(idx + d).coerceIn(0, levels.lastIndex)]
                 if (next != levels[idx]) {
                     sliderLocal["gpucap"] = next
@@ -714,36 +696,33 @@ private fun performanceItems(
     }
     if (autoOn) {
         val fps = if (perGame) QuickAccessPerApp.effectiveFps(perApp, settings.autoTdpFpsTarget) else settings.autoTdpFpsTarget
-        items += chipNavItem("Target", fpsOptions.map { it.toString() }, fpsOptions.indexOf(fps)) { i ->
+        items += chipNavItem(res.getString(R.string.tune_target), fpsOptions.map { if (it <= 0) res.getString(R.string.tune_fps_max) else it.toString() }, fpsOptions.indexOf(fps)) { i ->
             onAction(QuickAccessAction.SetFpsTarget(fpsOptions[i]))
         }
         val bias = if (perGame) QuickAccessPerApp.effectiveBias(perApp, settings.autoTdpBias) else settings.autoTdpBias
-        items += chipNavItem("Bias", AutoTdpBias.entries.map { biasLabel(it) }, AutoTdpBias.entries.indexOf(bias), filled = false) { i ->
+        items += chipNavItem(res.getString(R.string.tune_bias), AutoTdpBias.entries.map { biasLabel(res, it) }, AutoTdpBias.entries.indexOf(bias), filled = false) { i ->
             onAction(QuickAccessAction.SetBias(AutoTdpBias.entries[i]))
         }
         val park = if (perGame) QuickAccessPerApp.effectiveAggressivePark(perApp, settings.autoTdpAggressivePark) else settings.autoTdpAggressivePark
-        items += toggleNavItem("Aggressive park", park) { onAction(QuickAccessAction.SetAggressivePark(!park)) }
+        items += toggleNavItem(res.getString(R.string.tune_aggressive_park), park) { onAction(QuickAccessAction.SetAggressivePark(!park)) }
     }
     return items
 }
 
-private fun fanItems(settings: AppSettings, onAction: (QuickAccessAction) -> Unit): List<NavItem> {
+private fun fanItems(res: Resources, settings: AppSettings, onAction: (QuickAccessAction) -> Unit): List<NavItem> {
     val items = mutableListOf<NavItem>()
     val modes = FanController.MODES
-    items += chipNavItem("Fan mode", modes.map { it.label }, modes.indexOfFirst { it.value == settings.managedFanMode }) { i ->
+    items += chipNavItem(res.getString(R.string.qa_fan_mode), modes.map { fanLabel(res, it.value) }, modes.indexOfFirst { it.value == settings.managedFanMode }) { i ->
         onAction(QuickAccessAction.SetFanMode(modes[i].value))
     }
     if (settings.managedFanMode == FanController.CUSTOM) {
-        items += toggleNavItem("Hold target temp", settings.fanSmartEnabled) { onAction(QuickAccessAction.SetFanSmart(!settings.fanSmartEnabled)) }
+        items += toggleNavItem(res.getString(R.string.qa_hold_target_temp), settings.fanSmartEnabled) { onAction(QuickAccessAction.SetFanSmart(!settings.fanSmartEnabled)) }
         if (settings.fanSmartEnabled) {
-            items += stepperNavItem("Target temp", "${settings.fanTargetTempC}°C") { d ->
+            items += stepperNavItem(res.getString(R.string.qa_target_temp), "${settings.fanTargetTempC}°C") { d ->
                 onAction(QuickAccessAction.SetFanTargetTemp(settings.fanTargetTempC + d))
             }
         } else {
-            // Curve mode: the curve's live offset (steps of 5, ±FanCurve.MAX_BIAS; − = quieter, + = cooler/louder),
-            // named as on the app's Fan page. It read "Cooler ⟷ Quieter", the opposite way round from its − / +
-            // buttons, and wrapped onto two lines. Curve-knee editing stays in the app (drag doesn't map to a D-pad).
-            items += stepperNavItem("Curve offset", fanBiasValue(settings.fanBias), "− quieter · + cooler") { d ->
+            items += stepperNavItem(res.getString(R.string.qa_curve_offset), fanBiasValue(settings.fanBias), res.getString(R.string.qa_curve_offset_sub)) { d ->
                 val next = (settings.fanBias + d * 5)
                     .coerceIn(-com.kei.pulse.model.FanCurve.MAX_BIAS, com.kei.pulse.model.FanCurve.MAX_BIAS)
                 if (next != settings.fanBias) onAction(QuickAccessAction.SetFanBias(next))
@@ -753,19 +732,17 @@ private fun fanItems(settings: AppSettings, onAction: (QuickAccessAction) -> Uni
     return items
 }
 
-/** "+10" / "0" / "-10": the curve offset stepper's value (its caption says which way is which). */
 private fun fanBiasValue(bias: Int): String = if (bias > 0) "+$bias" else "$bias"
 
-/** "+10 cooler" / "0" / "−10 quieter": the curve offset in the confirmation flash. */
-private fun fanBiasLabel(bias: Int): String = when {
-    bias > 0 -> "+$bias cooler"
-    bias < 0 -> "$bias quieter"
+private fun fanBiasLabel(res: Resources, bias: Int): String = when {
+    bias > 0 -> res.getString(R.string.fan_offset_cooler_fmt, bias)
+    bias < 0 -> res.getString(R.string.fan_offset_quieter_fmt, bias)
     else -> "0"
 }
 
-private fun lightingItems(settings: AppSettings, onAction: (QuickAccessAction) -> Unit): List<NavItem> {
+private fun lightingItems(res: Resources, settings: AppSettings, onAction: (QuickAccessAction) -> Unit): List<NavItem> {
     val items = mutableListOf<NavItem>()
-    items += chipNavItem("RGB mode", RgbMode.entries.map { it.label }, RgbMode.entries.indexOf(settings.rgbMode)) { i ->
+    items += chipNavItem(res.getString(R.string.qa_rgb_mode), RgbMode.entries.map { rgbLabel(res, it) }, RgbMode.entries.indexOf(settings.rgbMode)) { i ->
         onAction(QuickAccessAction.SetRgbMode(RgbMode.entries[i]))
     }
     if (settings.rgbMode == RgbMode.MANUAL) {
@@ -774,17 +751,15 @@ private fun lightingItems(settings: AppSettings, onAction: (QuickAccessAction) -
     return items
 }
 
-private fun overlayItems(settings: AppSettings, onAction: (QuickAccessAction) -> Unit): List<NavItem> = buildList {
-    add(toggleNavItem("Show overlay", settings.overlayEnabled) { onAction(QuickAccessAction.SetOverlayEnabled(!settings.overlayEnabled)) })
-    // "Layout", as Settings names the same choice (it said "Density").
-    add(chipNavItem("Layout", OverlayPreset.entries.map { it.label }, OverlayPreset.entries.indexOf(settings.overlayPreset)) { i ->
+private fun overlayItems(res: Resources, settings: AppSettings, onAction: (QuickAccessAction) -> Unit): List<NavItem> = buildList {
+    add(toggleNavItem(res.getString(R.string.qa_show_overlay), settings.overlayEnabled) { onAction(QuickAccessAction.SetOverlayEnabled(!settings.overlayEnabled)) })
+    add(chipNavItem(res.getString(R.string.qa_layout), OverlayPreset.entries.map { presetLabel(res, it) }, OverlayPreset.entries.indexOf(settings.overlayPreset)) { i ->
         onAction(QuickAccessAction.SetOverlayPreset(OverlayPreset.entries[i]))
     })
-    // Size of the floating layouts (the docked Compact bar has none); each layout keeps its own.
     val preset = settings.overlayPreset
     if (OverlayScale.appliesTo(preset)) {
         val size = OverlayScale.of(settings, preset)
-        add(stepperNavItem("Size", "$size%") { d ->
+        add(stepperNavItem(res.getString(R.string.qa_size), "$size%") { d ->
             val next = OverlayScale.stepped(size, d)
             if (next != size) onAction(QuickAccessAction.SetOverlayScale(preset, next))
         })
@@ -792,15 +767,15 @@ private fun overlayItems(settings: AppSettings, onAction: (QuickAccessAction) ->
 }
 
 private fun systemItems(
+    res: Resources,
     stats: OverlayStats,
     local: MutableMap<String, Int>,
     onAction: (QuickAccessAction) -> Unit,
 ): List<NavItem> = buildList {
-    // Optimistic value wins once touched (so rapid ←/→ steps from the right base); else the live telemetry value.
     val bri = local["bri"] ?: stats.brightnessPercent ?: 50
-    add(sliderNavItem("Brightness", bri) { v -> local["bri"] = v; onAction(QuickAccessAction.SetBrightness(v)) })
+    add(sliderNavItem(res.getString(R.string.qa_brightness), bri) { v -> local["bri"] = v; onAction(QuickAccessAction.SetBrightness(v)) })
     val vol = local["vol"] ?: stats.volumePercent ?: 50
-    add(sliderNavItem("Volume", vol) { v -> local["vol"] = v; onAction(QuickAccessAction.SetVolume(v)) })
+    add(sliderNavItem(res.getString(R.string.qa_volume), vol) { v -> local["vol"] = v; onAction(QuickAccessAction.SetVolume(v)) })
 }
 
 // ---- NavItem builders: a segmented selector adjusts with D-pad ←/→; modes/toggles activate with A. ----
@@ -818,13 +793,14 @@ private fun modeRadioItem(label: String, tagline: String, selected: Boolean, onS
  * class). While pending differs from committed, a hint line spells out exactly what A will do.
  */
 private fun scopeNavItem(
+    res: Resources,
     committedIndex: Int,
     pending: Int?,
     hasProfile: Boolean,
     onPending: (Int?) -> Unit,
     onCommit: (Int) -> Unit,
 ): NavItem {
-    val options = listOf("Per-Game", "Global")
+    val options = listOf(res.getString(R.string.qa_scope_per_game), res.getString(R.string.qa_scope_global))
     val shown = pending ?: committedIndex
     val dirty = pending != null && pending != committedIndex
     fun moveTo(target: Int) = onPending(if (target == committedIndex) null else target)
@@ -832,15 +808,15 @@ private fun scopeNavItem(
         render = { focused ->
             QaFocusRow(focused) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    QaSegmentedRow("Profile", options, shown) { i -> onCommit(i) }
+                    QaSegmentedRow(res.getString(R.string.qa_scope_profile), options, shown) { i -> onCommit(i) }
                     if (dirty) {
                         Text(
                             if (shown == 1 && hasProfile) {
-                                "Ⓐ apply — removes this game's profile"
+                                res.getString(R.string.qa_scope_apply_remove)
                             } else if (shown == 0) {
-                                "Ⓐ apply — gives this game its own profile"
+                                res.getString(R.string.qa_scope_apply_create)
                             } else {
-                                "Ⓐ apply"
+                                res.getString(R.string.qa_scope_apply)
                             },
                             color = MaterialTheme.colorScheme.primary,
                             fontSize = 10.sp,
@@ -977,7 +953,7 @@ private val RGB_SWATCHES = listOf(
 @Composable
 private fun ColorSwatchRow(colors: List<Int>, selected: Int, onPick: (Int) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("COLOR", style = labelStyle(10.sp, QaColors.Muted, 0.14f))
+        Text(stringResource(R.string.qa_color_label), style = labelStyle(10.sp, QaColors.Muted, 0.14f))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             colors.forEach { c ->
                 val isSel = (c or 0xFF000000.toInt()) == (selected or 0xFF000000.toInt())
@@ -994,42 +970,76 @@ private fun ColorSwatchRow(colors: List<Int>, selected: Int, onPick: (Int) -> Un
     }
 }
 
-private fun tabTitle(tab: QuickAccessTab): String = when (tab) {
-    QuickAccessTab.PERFORMANCE -> "Performance"
-    QuickAccessTab.FAN -> "Fan"
-    QuickAccessTab.RGB -> "Lighting"
-    QuickAccessTab.OVERLAY -> "Overlay"
-    QuickAccessTab.SYSTEM -> "System"
+private fun tabTitle(res: Resources, tab: QuickAccessTab): String = when (tab) {
+    QuickAccessTab.PERFORMANCE -> res.getString(R.string.qa_tab_perf)
+    QuickAccessTab.FAN -> res.getString(R.string.qa_tab_fan)
+    QuickAccessTab.RGB -> res.getString(R.string.qa_tab_rgb)
+    QuickAccessTab.OVERLAY -> res.getString(R.string.qa_tab_overlay)
+    QuickAccessTab.SYSTEM -> res.getString(R.string.qa_tab_system)
 }
 
-private fun biasLabel(b: AutoTdpBias): String = when (b) {
-    AutoTdpBias.EFFICIENT -> "Efficient"
-    AutoTdpBias.BALANCED -> "Balanced"
-    AutoTdpBias.SMOOTH -> "Smooth"
+private fun biasLabel(res: Resources, b: AutoTdpBias): String = when (b) {
+    AutoTdpBias.EFFICIENT -> res.getString(R.string.bias_efficient)
+    AutoTdpBias.BALANCED -> res.getString(R.string.bias_balanced)
+    AutoTdpBias.SMOOTH -> res.getString(R.string.bias_smooth)
 }
 
-/**
- * The footer confirmation for an applied action ("Bias Smooth", "Fan Sport"). Null = the control provides its
- * own feedback (sliders show their value live; the scope commit flashes a richer message of its own).
- */
-private fun flashLabel(a: QuickAccessAction): String? = when (a) {
-    QuickAccessAction.ToggleAutoTdp -> "Mode: AutoTDP"
-    is QuickAccessAction.SetTier -> "Mode: ${a.tier.label}"
-    QuickAccessAction.SetStockMode -> "Mode: Stock"
-    is QuickAccessAction.SetFpsTarget -> "Frame target ${a.fps}"
-    is QuickAccessAction.SetBias -> "Bias ${biasLabel(a.bias)}"
-    is QuickAccessAction.SetAggressivePark -> "Aggressive park ${if (a.enabled) "on" else "off"}"
-    is QuickAccessAction.SetFanMode -> "Fan ${FanController.MODES.firstOrNull { it.value == a.mode }?.label ?: a.mode}"
-    is QuickAccessAction.SetFanSmart -> "Hold target temp ${if (a.enabled) "on" else "off"}"
-    is QuickAccessAction.SetFanTargetTemp -> "Target temp ${a.tempC}°C"
-    is QuickAccessAction.SetFanBias -> "Curve offset ${fanBiasLabel(a.bias)}"
-    is QuickAccessAction.SetPowerTarget -> "Power target ${a.percent}%"
-    is QuickAccessAction.SetGpuCap -> "GPU cap ${a.freqKhz / 1000} MHz"
-    is QuickAccessAction.SetRgbMode -> "Lighting ${a.mode.label}"
-    is QuickAccessAction.SetRgbColor -> "Color applied"
-    is QuickAccessAction.SetOverlayEnabled -> "Overlay ${if (a.enabled) "on" else "off"}"
-    is QuickAccessAction.SetOverlayPreset -> "Overlay ${a.preset.label}"
-    is QuickAccessAction.SetOverlayScale -> "${a.preset.label} size ${a.percent}%"
+private fun tierLabel(res: Resources, t: PowerTier): String = when (t) {
+    PowerTier.MAX -> res.getString(R.string.tier_max)
+    PowerTier.BALANCED -> res.getString(R.string.tier_balanced)
+    PowerTier.POWER_SAVING -> res.getString(R.string.tier_power_saving)
+    PowerTier.CUSTOM -> res.getString(R.string.tier_custom)
+}
+
+private fun tierTagline(res: Resources, t: PowerTier): String = when (t) {
+    PowerTier.MAX -> res.getString(R.string.tier_max_tagline)
+    PowerTier.BALANCED -> res.getString(R.string.tier_balanced_tagline)
+    PowerTier.POWER_SAVING -> res.getString(R.string.tier_power_saving_tagline)
+    PowerTier.CUSTOM -> res.getString(R.string.tier_custom_tagline)
+}
+
+private fun fanLabel(res: Resources, mode: Int): String = when (mode) {
+    FanController.SILENT -> res.getString(R.string.fan_mode_silent)
+    FanController.SMART -> if (FanController.hardware.hasVendorModes) res.getString(R.string.fan_mode_smart) else res.getString(R.string.fan_mode_ayaneo)
+    FanController.SPORT -> res.getString(R.string.fan_mode_sport)
+    FanController.CUSTOM -> res.getString(R.string.fan_mode_custom)
+    else -> FanController.labelFor(mode)
+}
+
+private fun rgbLabel(res: Resources, mode: RgbMode): String = when (mode) {
+    RgbMode.OFF -> res.getString(R.string.rgb_mode_off)
+    RgbMode.BATTERY -> res.getString(R.string.rgb_mode_battery)
+    RgbMode.HEAT -> res.getString(R.string.rgb_mode_heat)
+    RgbMode.MANUAL -> res.getString(R.string.rgb_mode_manual)
+}
+
+private fun presetLabel(res: Resources, preset: OverlayPreset): String = when (preset) {
+    OverlayPreset.COMPACT -> res.getString(R.string.overlay_preset_compact)
+    OverlayPreset.DETAILED -> res.getString(R.string.overlay_preset_detailed)
+    OverlayPreset.FULL -> res.getString(R.string.overlay_preset_full)
+}
+
+private fun onOff(res: Resources, enabled: Boolean): String =
+    res.getString(if (enabled) R.string.qa_state_on else R.string.qa_state_off)
+
+private fun flashLabel(res: Resources, a: QuickAccessAction): String? = when (a) {
+    QuickAccessAction.ToggleAutoTdp -> res.getString(R.string.qa_flash_mode_fmt, "AutoTDP")
+    is QuickAccessAction.SetTier -> res.getString(R.string.qa_flash_mode_fmt, tierLabel(res, a.tier))
+    QuickAccessAction.SetStockMode -> res.getString(R.string.qa_flash_mode_fmt, res.getString(R.string.qa_stock))
+    is QuickAccessAction.SetFpsTarget -> res.getString(R.string.qa_flash_fps_fmt, a.fps)
+    is QuickAccessAction.SetBias -> res.getString(R.string.qa_flash_bias_fmt, biasLabel(res, a.bias))
+    is QuickAccessAction.SetAggressivePark -> res.getString(R.string.qa_flash_park_fmt, onOff(res, a.enabled))
+    is QuickAccessAction.SetFanMode -> res.getString(R.string.qa_flash_fan_fmt, fanLabel(res, a.mode))
+    is QuickAccessAction.SetFanSmart -> res.getString(R.string.qa_flash_hold_temp_fmt, onOff(res, a.enabled))
+    is QuickAccessAction.SetFanTargetTemp -> res.getString(R.string.qa_flash_target_temp_fmt, a.tempC)
+    is QuickAccessAction.SetFanBias -> res.getString(R.string.qa_flash_curve_offset_fmt, fanBiasLabel(res, a.bias))
+    is QuickAccessAction.SetPowerTarget -> res.getString(R.string.qa_flash_power_target_fmt, a.percent)
+    is QuickAccessAction.SetGpuCap -> res.getString(R.string.qa_flash_gpu_cap_fmt, a.freqKhz / 1000)
+    is QuickAccessAction.SetRgbMode -> res.getString(R.string.qa_flash_rgb_fmt, rgbLabel(res, a.mode))
+    is QuickAccessAction.SetRgbColor -> res.getString(R.string.qa_flash_color_applied)
+    is QuickAccessAction.SetOverlayEnabled -> res.getString(R.string.qa_flash_overlay_toggle_fmt, onOff(res, a.enabled))
+    is QuickAccessAction.SetOverlayPreset -> res.getString(R.string.qa_flash_overlay_preset_fmt, presetLabel(res, a.preset))
+    is QuickAccessAction.SetOverlayScale -> res.getString(R.string.qa_flash_overlay_size_fmt, presetLabel(res, a.preset), a.percent)
     is QuickAccessAction.SetBrightness, is QuickAccessAction.SetVolume -> null
     is QuickAccessAction.SetScope -> null
 }

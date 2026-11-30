@@ -66,6 +66,7 @@ class SettingsStorage(private val context: Context) {
     private val batteryOptPromptShownKey = booleanPreferencesKey("battery_opt_prompt_shown")
     private val dualRefreshGlobalsMigratedKey = booleanPreferencesKey("dual_refresh_globals_migrated")
     private val themeIdKey = stringPreferencesKey("theme_id")
+    private val appLanguageKey = stringPreferencesKey("app_language")
     private val colorSourceKey = stringPreferencesKey("color_source")
     private val accentColorKey = intPreferencesKey("accent_color")
     private val powerTargetEnabledKey = booleanPreferencesKey("power_target_enabled")
@@ -130,6 +131,7 @@ class SettingsStorage(private val context: Context) {
     val settings: Flow<AppSettings> = context.settingsDataStore.data.map { preferences ->
         AppSettings(
             themeId = preferences[themeIdKey]?.let(::parseThemeId) ?: PulseThemeId.SIGNAL,
+            appLanguage = com.kei.pulse.i18n.AppLanguage.fromCode(preferences[appLanguageKey]),
             colorSource = preferences[colorSourceKey]
                 ?.let(::parseColorSource)
                 ?: AppColorSource.SYSTEM,
@@ -646,6 +648,12 @@ class SettingsStorage(private val context: Context) {
     suspend fun persistThemeId(themeId: PulseThemeId) {
         context.settingsDataStore.edit { preferences ->
             preferences[themeIdKey] = themeId.name
+        }
+    }
+
+    suspend fun persistAppLanguage(language: com.kei.pulse.i18n.AppLanguage) {
+        context.settingsDataStore.edit { preferences ->
+            preferences[appLanguageKey] = language.code
         }
     }
 

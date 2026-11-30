@@ -199,4 +199,5 @@ data class AppSettings(
     val rgbManualLeftBrightness: Float = 1f,
     val rgbManualRightColor: Int = 0xFF3F6BFF.toInt(),
     val rgbManualRightBrightness: Float = 1f,
+    val appLanguage: com.kei.pulse.i18n.AppLanguage = com.kei.pulse.i18n.AppLanguage.SYSTEM,
 )
