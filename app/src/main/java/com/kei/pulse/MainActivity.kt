@@ -534,6 +534,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            viewModel.refreshPanelOptions()
+            viewModel.refreshSystemControls()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         // PULSE's UI is on screen — the OSD must never draw over it (a focused text field makes the foreground
@@ -546,6 +554,7 @@ class MainActivity : ComponentActivity() {
         // The Thor's panel ceiling can move while PULSE is away (vendor tile / dual-screen assistant) — the fps and
         // refresh chips must match what the engine will honor (off-main; see TunerViewModel.refreshPanelOptions).
         viewModel.refreshPanelOptions()
+        viewModel.refreshSystemControls()
         usageAccessGranted.value = ForegroundAppMonitorService.hasUsageAccess(this)
         overlayPermissionGranted.value = android.provider.Settings.canDrawOverlays(this)
         if (pendingPerAppEnable) {
