@@ -116,8 +116,9 @@ data class GovernorOption(val label: String, val candidates: List<String>)
  * as single-display.
  */
 class RefreshRateController(context: Context? = null) {
+    private val appContext = context?.applicationContext
     private val displayManager =
-        context?.applicationContext?.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        appContext?.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
 
     /**
      * True only for a device with a SECOND BUILT-IN panel (the Thor) — never for a docked external TV.
@@ -183,15 +184,24 @@ class RefreshRateController(context: Context? = null) {
      * while its tile allows 120. That errs NARROW (a conservative grid), never wide, and callers that need
      * the true ceiling re-read it off the main thread.
      */
+    private fun readTilePeakFast(): Int? =
+        appContext?.let { ctx ->
+            runCatching {
+                android.provider.Settings.System.getFloat(ctx.contentResolver, "peak_refresh_rate", 0f)
+                    .roundToInt()
+                    .takeIf { it > 0 }
+            }.getOrNull()
+        }
+
     fun readTileCeilingHz(allowRootRead: Boolean = true): Int? {
-        val tile = if (allowRootRead) {
+        val tile = readTilePeakFast() ?: if (allowRootRead) {
             RootSupport.runRootCommand("settings get system peak_refresh_rate")
                 ?.trim()?.toFloatOrNull()?.roundToInt()?.takeIf { it > 0 }
         } else {
             null
         }
         val live = mainMode()?.refreshRate?.roundToInt()?.takeIf { it > 0 }
-        return listOfNotNull(tile, live).maxOrNull()
+        return tile ?: live
     }
 
     /**
