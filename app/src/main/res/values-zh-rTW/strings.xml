@@ -478,6 +478,9 @@
     <string name="ctrl_native">原生</string>
     <string name="ctrl_native_lower">原生</string>
     <string name="ctrl_cpu_governor">CPU 調速器</string>
+    <string name="gov_performance">效能優先</string>
+    <string name="gov_balanced">平衡</string>
+    <string name="gov_power_save">省電</string>
     <string name="ctrl_refresh_rate">螢幕更新率</string>
     <string name="ctrl_gpu_floor">GPU 最低頻率下限</string>
     <string name="ctrl_lock_selected_clock">鎖定目前選擇的時脈</string>

@@ -479,6 +479,9 @@
     <string name="ctrl_native">Native</string>
     <string name="ctrl_native_lower">native</string>
     <string name="ctrl_cpu_governor">CPU GOVERNOR</string>
+    <string name="gov_performance">Performance</string>
+    <string name="gov_balanced">Balanced</string>
+    <string name="gov_power_save">Power Save</string>
     <string name="ctrl_refresh_rate">REFRESH RATE</string>
     <string name="ctrl_gpu_floor">GPU FLOOR</string>
     <string name="ctrl_lock_selected_clock">Lock to selected clock</string>
