@@ -214,7 +214,7 @@ private fun FloatingPanel(
                 if (!config.locked) UnlockedControls(onCyclePreset, onToggleLock)
                 if (full) FullPanel(stats, config.elements) else DetailedPanel(stats, config.elements)
                 // The thermal warning is always shown when tripped, regardless of which items are toggled.
-                if (isThrottling(stats.telemetry)) NotePill("THERMAL · DEVICE IS HOT", s.hot)
+                if (isThrottling(stats.telemetry)) NotePill(stringResource(R.string.osd_thermal_hot), s.hot)
             }
         }
     }
@@ -667,14 +667,14 @@ private fun FooterStrip(stats: OverlayStats, els: Set<OverlayElement>, s: PulseS
 @Composable
 private fun CapsLine(a: AutoTdpReadout, s: PulseStyle) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("CAPS", style = osdLabel(9.sp, s.inkDim))
+        Text(stringResource(R.string.osd_caps), style = osdLabel(9.sp, s.inkDim))
         Text(
             "CPU ${a.cpuClusters.joinToString(" ") { "${it.capPercent}%" }}" + (a.gpuCapPercent?.let { " · GPU $it%" } ?: ""),
             style = osdMeta(11.sp, if ((a.cpuClusters.minOfOrNull { it.capPercent } ?: 100) < 100) s.good else s.ink),
             maxLines = 1,
             modifier = Modifier.weight(1f),
         )
-        if (a.primeParked) Text("PARK", style = osdLabel(9.sp, s.good))
+        if (a.primeParked) Text(stringResource(R.string.osd_park), style = osdLabel(9.sp, s.good))
         Text(if (a.learned) "LRN ✓" else "LRN ${a.learningPercent}%", style = osdLabel(9.sp, s.inkDim))
     }
 }

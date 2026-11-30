@@ -805,9 +805,9 @@ fun SettingsScreen(
     if (showResetConfirmation) {
         AlertDialog(
             onDismissRequest = { showResetConfirmation = false },
-            title = { Text("Delete all saved setups?") },
+            title = { Text(stringResource(R.string.settings_delete_all_title)) },
             text = {
-                Text("Every setup you've saved is deleted for good. Export them first if you want to keep them.")
+                Text(stringResource(R.string.settings_delete_all_msg))
             },
             confirmButton = {
                 com.kei.pulse.ui.v2.PTextButton(
@@ -816,12 +816,12 @@ fun SettingsScreen(
                         onResetProfiles()
                     },
                 ) {
-                    Text("Delete all")
+                    Text(stringResource(R.string.settings_delete_all_confirm))
                 }
             },
             dismissButton = {
                 com.kei.pulse.ui.v2.PTextButton(onClick = { showResetConfirmation = false }) {
-                    Text("Cancel")
+                    Text(stringResource(R.string.action_cancel))
                 }
             },
         )
@@ -844,7 +844,7 @@ private fun SleepProfileSelector(
         onExpandedChange = { if (enabled) expanded = !expanded },
     ) {
         OutlinedTextField(
-            value = selectedProfile?.name ?: "Select a setup",
+            value = selectedProfile?.name ?: stringResource(R.string.settings_select_setup),
             onValueChange = {},
             readOnly = true,
             enabled = enabled,
@@ -884,7 +884,7 @@ private fun ThemeModeSelector(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         ThemeModeOption(
-            title = "System colors",
+            title = stringResource(R.string.settings_system_colors),
             selected = selected == AppColorSource.SYSTEM,
             onClick = { onChange(AppColorSource.SYSTEM) },
         )
@@ -897,7 +897,7 @@ private fun ThemeModeSelector(
                 onClick = { onChange(AppColorSource.CUSTOM_ACCENT) },
             )
             Text(
-                text = "Custom",
+                text = stringResource(R.string.tier_custom),
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(start = 8.dp),
@@ -1057,7 +1057,7 @@ private fun ManualRgbControls(
         // Left — stick target + L/R swatches
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
-                text = if (perStick) "Stick" else "Both sticks",
+                text = if (perStick) stringResource(R.string.rgb_stick) else stringResource(R.string.rgb_both_sticks),
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
             )
