@@ -9,38 +9,62 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.kei.pulse.data.TelemetrySnapshot
 import com.kei.pulse.model.OverlayElement
 import com.kei.pulse.model.OverlayPreset
-import kotlinx.coroutines.flow.StateFlow
+import com.kei.pulse.ui.theme.CardForm
+import com.kei.pulse.ui.theme.LabelMark
+import com.kei.pulse.ui.theme.LocalPulseStyle
+import com.kei.pulse.ui.theme.PulseStyle
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.StateFlow
 
-// Temp/load coloring comes from the shared MeterColors ramp (also used by the Quick Access bar).
+// The 2.0 in-game overlay. One data layout per preset (Compact bar, Detailed and Full panels) inside a
+// frame each theme draws its own way: Signal/Crimson rim-lit, Cyberpunk chamfered with hazard stripes and
+// segmented bars, Ronin a square table under a crimson bar, Ad Astra smoked glass with "+" crosshairs.
+// Every item toggle, the drag / layout / lock controls and the thermal pill behave as before.
 
 @Composable
 fun OverlayContent(
@@ -52,419 +76,821 @@ fun OverlayContent(
 ) {
     val stats by statsFlow.collectAsState()
     val config by configFlow.collectAsState()
-    val opacity = (config.opacityPercent / 100f).coerceIn(0.4f, 1f)
-    val accent = MaterialTheme.colorScheme.primary
+    OverlayBody(stats, config, onDrag, onCyclePreset, onToggleLock)
+}
 
+/** The overlay for one stats + config snapshot (separate from the flows so it can be previewed and tested). */
+@Composable
+fun OverlayBody(
+    stats: OverlayStats,
+    config: OverlayConfig,
+    onDrag: (dx: Float, dy: Float) -> Unit = { _, _ -> },
+    onCyclePreset: () -> Unit = {},
+    onToggleLock: () -> Unit = {},
+) {
+    val opacity = (config.opacityPercent / 100f).coerceIn(0.4f, 1f)
     if (config.preset == OverlayPreset.COMPACT) {
-        DockedBar(stats, config, accent, opacity, onCyclePreset, onToggleLock)
+        DockedBar(stats, config, opacity, onCyclePreset, onToggleLock)
     } else {
-        FloatingPanel(stats, config, accent, opacity, onDrag, onCyclePreset, onToggleLock)
+        FloatingPanel(stats, config, opacity, onDrag, onCyclePreset, onToggleLock)
     }
 }
 
-/** Detailed/Full: a wrap-content rounded panel, draggable when unlocked (the window is WRAP_CONTENT). */
+// ── Frames ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+private fun PulseStyle.osdShape() = when (cardForm) {
+    CardForm.ROUNDED -> RoundedCornerShape(16.dp)
+    CardForm.CHAMFER -> androidx.compose.foundation.shape.CutCornerShape(topStart = 12.dp, bottomEnd = 12.dp)
+    CardForm.SQUARE -> RoundedCornerShape(2.dp)
+    CardForm.GLASS -> RoundedCornerShape(6.dp)
+}
+
+private fun PulseStyle.osdFill(): Brush = Brush.verticalGradient(
+    listOf(lerp(cardTop, Color.Black, 0.15f).copy(alpha = 0.92f), lerp(cardBottom, Color.Black, 0.25f).copy(alpha = 0.94f)),
+)
+
+private fun PulseStyle.osdBorder(): Brush = when (cardForm) {
+    CardForm.ROUNDED -> Brush.linearGradient(listOf(accentBright.copy(alpha = 0.55f), accent.copy(alpha = 0.22f), hairline))
+    CardForm.CHAMFER -> Brush.linearGradient(listOf(accent2.copy(alpha = 0.9f), accent.copy(alpha = 0.85f), accent.copy(alpha = 0.6f)))
+    CardForm.SQUARE -> Brush.linearGradient(listOf(Color.White.copy(alpha = 0.10f), Color.White.copy(alpha = 0.10f)))
+    CardForm.GLASS -> Brush.linearGradient(listOf(hairline, hairline))
+}
+
+/** Theme trim drawn on top of a panel: the accent edge (Signal/Crimson), the crimson bar (Ronin), the hazard
+ *  stripes (Cyberpunk), the crosshairs (Ad Astra). */
+private fun DrawScope.drawOsdTrim(s: PulseStyle) {
+    when (s.cardForm) {
+        CardForm.ROUNDED -> drawLine(
+            Brush.horizontalGradient(listOf(Color.Transparent, s.accent.copy(alpha = 0.9f), Color.Transparent), startX = 20f, endX = size.width * 0.75f),
+            Offset(20f, 0.8f), Offset(size.width * 0.75f, 0.8f), 1.6.dp.toPx(),
+        )
+        CardForm.SQUARE -> {
+            val w = 54.dp.toPx()
+            val h = 3.dp.toPx()
+            val p = Path().apply { moveTo(0f, 0f); lineTo(w, 0f); lineTo(w - 4.dp.toPx(), h); lineTo(0f, h); close() }
+            drawPath(p, s.accent)
+        }
+        CardForm.CHAMFER -> {
+            val stripeW = 6.dp.toPx()
+            val top = 5.dp.toPx()
+            val h = 6.dp.toPx()
+            val x0 = size.width - 54.dp.toPx()
+            for (i in 0 until 4) {
+                val x = x0 + i * (stripeW + 4.dp.toPx())
+                val p = Path().apply { moveTo(x + h, top); lineTo(x + h + stripeW, top); lineTo(x + stripeW, top + h); lineTo(x, top + h); close() }
+                drawPath(p, s.accent.copy(alpha = 0.85f))
+            }
+        }
+        CardForm.GLASS -> {
+            val arm = 4.dp.toPx()
+            val c = s.accent.copy(alpha = 0.55f)
+            fun plus(x: Float, y: Float) {
+                drawLine(c, Offset(x - arm, y), Offset(x + arm, y), 1.dp.toPx())
+                drawLine(c, Offset(x, y - arm), Offset(x, y + arm), 1.dp.toPx())
+            }
+            plus(0f, 0f)
+            plus(size.width, size.height)
+        }
+    }
+}
+
+@Composable
+private fun Modifier.osdFrame(s: PulseStyle): Modifier {
+    val shape = s.osdShape()
+    return this
+        .drawWithContent {
+            drawContent()
+            drawOsdTrim(s)
+        }
+        .clip(shape)
+        .background(s.osdFill())
+        .border(1.dp, s.osdBorder(), shape)
+}
+
+/** Detailed / Full: a fixed-width panel (no jitter as numbers change), draggable while unlocked. */
 @Composable
 private fun FloatingPanel(
     stats: OverlayStats,
     config: OverlayConfig,
-    accent: Color,
     opacity: Float,
     onDrag: (dx: Float, dy: Float) -> Unit,
     onCyclePreset: () -> Unit,
     onToggleLock: () -> Unit,
 ) {
-    Box(
-        modifier = Modifier
-            .alpha(opacity)
-            .then(
-                if (!config.locked) {
-                    Modifier.pointerInput(config.locked) {
-                        detectDragGestures { change, drag ->
-                            change.consume()
-                            onDrag(drag.x, drag.y)
-                        }
-                    }
-                } else {
-                    Modifier
-                },
-            ),
-    ) {
+    val s = LocalPulseStyle.current
+    val full = config.preset == OverlayPreset.FULL
+    // The user's size for this layout (Settings / Quick Access, 60–100 %): a scaled density shrinks every dp
+    // and sp together, so the panel keeps its proportions.
+    val base = LocalDensity.current
+    val scale = config.scalePercent / 100f
+    CompositionLocalProvider(LocalDensity provides Density(base.density * scale, base.fontScale)) {
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color.Black.copy(alpha = 0.62f))
-                .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
-                .padding(horizontal = 10.dp, vertical = 8.dp)
-                .widthIn(max = 300.dp),
+                .padding(6.dp)
+                .alpha(opacity)
+                .then(
+                    if (!config.locked) {
+                        Modifier.pointerInput(config.locked) {
+                            detectDragGestures { change, drag ->
+                                change.consume()
+                                onDrag(drag.x, drag.y)
+                            }
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (!config.locked) ControlRow(onCyclePreset = onCyclePreset, onToggleLock = onToggleLock)
-                when (config.preset) {
-                    OverlayPreset.DETAILED -> DetailedPanel(stats, config.elements)
-                    OverlayPreset.FULL -> FullPanel(stats, config.elements)
-                    OverlayPreset.COMPACT -> Unit // Compact is rendered as the docked bar, not here.
-                }
+            Column(
+                modifier = Modifier
+                    .width(if (full) 300.dp else 264.dp)
+                    .osdFrame(s)
+                    .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
+                // Full is tighter: with every item on it has to fit a 468 dp tall handheld screen (Odin 3, Portal).
+                verticalArrangement = Arrangement.spacedBy(if (full) 6.dp else 8.dp),
+            ) {
+                if (!config.locked) UnlockedControls(onCyclePreset, onToggleLock)
+                if (full) FullPanel(stats, config.elements) else DetailedPanel(stats, config.elements)
                 // The thermal warning is always shown when tripped, regardless of which items are toggled.
-                if (isThrottling(stats.telemetry)) ThrottlePill()
+                if (isThrottling(stats.telemetry)) NotePill("THERMAL · DEVICE IS HOT", s.hot)
             }
         }
     }
 }
 
 /**
- * Compact, docked: a full-width status bar pinned to the top of the screen (its window is MATCH_PARENT and
- * not draggable). Metrics are distributed edge-to-edge with [Arrangement.SpaceBetween], so the bar spans the
- * width and never resizes as the numbers change — no jitter, and a wide value (LEFT) can't wrap.
+ * Compact: a pill centred at the top of the screen (its window is full-width and not draggable). Every value
+ * sits in a fixed-width slot, so the pill never resizes or shifts as the numbers change.
  */
 @Composable
 private fun DockedBar(
     stats: OverlayStats,
     config: OverlayConfig,
-    accent: Color,
     opacity: Float,
     onCyclePreset: () -> Unit,
     onToggleLock: () -> Unit,
 ) {
+    val s = LocalPulseStyle.current
     val t = stats.telemetry
     val els = config.elements
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .alpha(opacity)
-            .background(Color.Black.copy(alpha = 0.66f))
-            .drawBehind {
-                val y = size.height - 1f
-                drawLine(
-                    color = accent.copy(alpha = 0.55f),
-                    start = Offset(0f, y),
-                    end = Offset(size.width, y),
-                    strokeWidth = 2f,
-                )
-            }
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-    ) {
+    Box(Modifier.fillMaxWidth().padding(top = 6.dp), contentAlignment = Alignment.TopCenter) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .alpha(opacity)
+                .osdFrame(s)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (OverlayElement.FPS in els) Inline("FPS", fpsText(stats.fps?.fps), accent)
-            if (OverlayElement.GPU_LOAD in els) Inline("GPU", pct(t.gpuLoadPercent), loadColor(t.gpuLoadPercent))
-            if (OverlayElement.GPU_TEMP in els) Inline("°G", num(t.gpuTempC), tempColor(t.gpuTempC))
-            if (OverlayElement.CPU_LOAD in els) Inline("CPU", pct(t.cpuLoadPercent), loadColor(t.cpuLoadPercent))
-            if (OverlayElement.CPU_TEMP in els) Inline("°C", num(t.cpuTempC), tempColor(t.cpuTempC))
-            if (OverlayElement.POWER in els) Inline("W", powerValue(stats), MaterialTheme.colorScheme.onSurface)
-            if (OverlayElement.BATTERY_LEFT in els) {
-                Inline(if (t.isDischarging) "LEFT" else "FULL", leftText(stats.minutesLeft), MaterialTheme.colorScheme.onSurface)
+            var first = true
+            @Composable
+            fun sep() {
+                if (!first) Separator()
+                first = false
             }
-            if (isThrottling(t)) ThrottlePill()
-            if (!config.locked) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        "⤢ LAYOUT",
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = accent,
-                        modifier = Modifier.clickable { onCyclePreset() },
-                    )
-                    Text(
-                        "🔒 LOCK",
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = accent,
-                        modifier = Modifier.clickable { onToggleLock() },
-                    )
+            if (OverlayElement.FPS in els) {
+                sep()
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    modifier = if (s.cardForm == CardForm.ROUNDED) {
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(s.accent.copy(alpha = 0.14f))
+                            .border(1.dp, s.accent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    } else {
+                        Modifier
+                    },
+                ) {
+                    Num(fpsText(stats.fps?.fps), 19.sp, s.ink, Modifier.widthIn(min = 30.dp), TextAlign.End)
+                    Spacer(Modifier.width(4.dp))
+                    Text("FPS", style = osdLabel(9.sp, s.accent), modifier = Modifier.padding(bottom = 3.dp))
                 }
             }
+            if (els.any(OverlayElement.GPU_LOAD, OverlayElement.GPU_TEMP)) {
+                sep()
+                InlineGroup("GPU", if (OverlayElement.GPU_LOAD in els) "${pct(t.gpuLoadPercent)}%" else null, if (OverlayElement.GPU_TEMP in els) t.gpuTempC else null)
+            }
+            if (els.any(OverlayElement.CPU_LOAD, OverlayElement.CPU_TEMP)) {
+                sep()
+                InlineGroup("CPU", if (OverlayElement.CPU_LOAD in els) "${pct(t.cpuLoadPercent)}%" else null, if (OverlayElement.CPU_TEMP in els) t.cpuTempC else null)
+            }
+            if (OverlayElement.POWER in els) {
+                sep()
+                Num("${powerValue(stats)} W", 14.sp, powerColor(stats, s), Modifier.widthIn(min = 54.dp), TextAlign.Center)
+            }
+            if (OverlayElement.BATTERY_LEFT in els) {
+                sep()
+                Text(
+                    (if (t.isDischarging) "" else "full ") + leftText(stats.minutesLeft),
+                    style = osdMeta(13.sp, s.ink),
+                    modifier = Modifier.widthIn(min = 58.dp),
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                )
+            }
+            if (isThrottling(t)) NotePill("THERMAL", s.hot)
+            if (!config.locked) UnlockedControls(onCyclePreset, onToggleLock, includeDrag = false)
         }
     }
 }
 
 @Composable
-private fun ControlRow(onCyclePreset: () -> Unit, onToggleLock: () -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(
-            "✥ DRAG",
-            fontSize = 9.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            "⤢ LAYOUT",
-            fontSize = 9.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.clickable { onCyclePreset() },
-        )
-        Text(
-            "🔒 LOCK",
-            fontSize = 9.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.clickable { onToggleLock() },
-        )
+private fun Separator() {
+    val s = LocalPulseStyle.current
+    when (s.cardForm) {
+        CardForm.ROUNDED -> Box(Modifier.size(width = 1.dp, height = 16.dp).background(s.hairline.copy(alpha = 1f).let { lerp(it, s.inkFaint, 0.4f) }))
+        CardForm.CHAMFER -> Text("//", style = osdMeta(13.sp, s.accent.copy(alpha = 0.7f)))
+        CardForm.SQUARE -> Text("/", style = osdLabel(13.sp, s.accent).copy(fontWeight = FontWeight.Bold))
+        CardForm.GLASS -> Text("+", style = osdMeta(13.sp, s.accent2.copy(alpha = 0.7f)))
     }
 }
 
 @Composable
-private fun ThrottlePill() {
-    Text(
-        "⚠ THERMAL",
-        fontSize = 9.sp,
-        fontWeight = FontWeight.Bold,
-        color = Color.White,
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(MeterHot)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-    )
+private fun InlineGroup(label: String, load: String?, temp: Int?) {
+    val s = LocalPulseStyle.current
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(label, style = osdLabel(10.sp, s.inkDim))
+        load?.let { Num(it, 14.sp, s.ink, Modifier.widthIn(min = 34.dp), TextAlign.End) }
+        temp?.let { TempValue(it, 14.sp, Modifier.widthIn(min = 28.dp), Alignment.CenterStart) }
+    }
 }
 
-// True if ANY of [e] is in the enabled set — used to skip a row entirely when none of its items show.
+// ── Detailed ───────────────────────────────────────────────────────────────────────────────────────────────
+
 private fun Set<OverlayElement>.any(vararg e: OverlayElement): Boolean = e.any { it in this }
 
 @Composable
 private fun DetailedPanel(stats: OverlayStats, els: Set<OverlayElement>) {
-    val t = stats.telemetry
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (els.any(OverlayElement.FPS, OverlayElement.FPS_TREND, OverlayElement.SESSION_TIMER)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (OverlayElement.FPS in els) BigFps(stats.fps?.fps)
+    val s = LocalPulseStyle.current
+    if (s.cardForm == CardForm.CHAMFER) {
+        Text("// PULSE_OSD", style = osdLabel(9.5.sp, s.accent))
+    }
+    if (els.any(OverlayElement.FPS, OverlayElement.FPS_TREND)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (OverlayElement.FPS in els) {
+                BigFps(stats.fps?.fps, 44.sp)
+                Spacer(Modifier.width(10.dp))
+            }
+            Column(Modifier.weight(1f).testTag("osd-fps-stats")) {
+                Text(fpsTag(s), style = osdLabel(10.sp, s.accent))
                 if (OverlayElement.FPS_TREND in els) {
-                    Column {
-                        Text("AVG ${fpsText(stats.fps?.avgFps)}", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("LOW ${fpsText(stats.fps?.onePercentLowFps)}", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                if (OverlayElement.SESSION_TIMER in els) {
-                    Spacer(Modifier.size(4.dp))
-                    Text(formatTimer(stats.sessionElapsedMs), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
+                    // Stacked, one stat per line, numbers right-aligned so they don't shift as they change. On one
+                    // line it ran into the trace beside it (Thor, Cyberpunk, 2026-11-25); before that Cyberpunk's
+                    // monospaced face broke it mid-pair ("avg 59.9 · low" / "58").
+                    FpsStatLine("avg", fmt1(stats.fps?.avgFps), s)
+                    FpsStatLine("low", fpsText(stats.fps?.onePercentLowFps), s)
                 }
             }
-        }
-        if (els.any(OverlayElement.GPU_LOAD, OverlayElement.GPU_CLOCK, OverlayElement.GPU_TEMP, OverlayElement.POWER, OverlayElement.BATTERY_LEFT)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                if (OverlayElement.GPU_LOAD in els) Metric("GPU", pct(t.gpuLoadPercent), "%", loadColor(t.gpuLoadPercent))
-                if (OverlayElement.GPU_CLOCK in els) Metric("GPU", num(t.gpuMhz), "MHz", MaterialTheme.colorScheme.tertiary)
-                if (OverlayElement.GPU_TEMP in els) Metric("GPU", num(t.gpuTempC), "°C", tempColor(t.gpuTempC))
-                if (OverlayElement.POWER in els) Metric("PWR", powerValue(stats), "W", MaterialTheme.colorScheme.onSurface)
-                if (OverlayElement.BATTERY_LEFT in els) Metric("BAT", leftText(stats.minutesLeft), if (t.isDischarging) "LEFT" else "FULL", MaterialTheme.colorScheme.onSurface)
+            if (OverlayElement.FPS_TREND in els) {
+                stats.fps?.recentFps?.let {
+                    Spacer(Modifier.width(8.dp))
+                    Sparkline(it, s, Modifier.size(width = 64.dp, height = 24.dp).testTag("osd-fps-trace"))
+                }
             }
         }
-        if (els.any(OverlayElement.CPU_LOAD, OverlayElement.CPU_CLOCK, OverlayElement.CPU_TEMP, OverlayElement.RAM)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                if (OverlayElement.CPU_LOAD in els) Metric("CPU", pct(t.cpuLoadPercent), "%", loadColor(t.cpuLoadPercent))
-                if (OverlayElement.CPU_CLOCK in els) Metric("CPU", ghz(t.cpuClocksMhz.values.maxOrNull()), "GHz", MaterialTheme.colorScheme.primary)
-                if (OverlayElement.CPU_TEMP in els) Metric("CPU", num(t.cpuTempC), "°C", tempColor(t.cpuTempC))
-                if (OverlayElement.RAM in els) Metric("RAM", pct(t.ramUsedPercent), "%", MaterialTheme.colorScheme.onSurface)
-            }
-        }
-        if (OverlayElement.AUTOTDP in els) ProfileOrAutoTdp(stats, showClocks = false)
+        Divider(s)
+    }
+    MetricRows(stats, els, s)
+    if (OverlayElement.AUTOTDP in els || OverlayElement.SESSION_TIMER in els) {
+        FooterStrip(stats, els, s, showTimer = OverlayElement.SESSION_TIMER in els)
     }
 }
+
+/** One Detailed-panel fps stat: a dim label, then its value right-aligned in a fixed slot. */
+@Composable
+private fun FpsStatLine(label: String, value: String, s: PulseStyle) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = osdMeta(11.sp, s.inkDim), maxLines = 1, softWrap = false)
+        Spacer(Modifier.width(6.dp))
+        Text(
+            value,
+            style = osdMeta(11.sp, s.ink),
+            maxLines = 1,
+            softWrap = false,
+            textAlign = TextAlign.End,
+            modifier = Modifier.widthIn(min = 30.dp),
+        )
+    }
+}
+
+// ── Full ───────────────────────────────────────────────────────────────────────────────────────────────────
 
 @Composable
 private fun FullPanel(stats: OverlayStats, els: Set<OverlayElement>) {
+    val s = LocalPulseStyle.current
     val t = stats.telemetry
-    val tertiary = MaterialTheme.colorScheme.tertiary
-    val primary = MaterialTheme.colorScheme.primary
-    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        if (els.any(OverlayElement.SOC_NAME, OverlayElement.SESSION_TIMER)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (OverlayElement.SOC_NAME in els) {
+    if (els.any(OverlayElement.SOC_NAME, OverlayElement.SESSION_TIMER)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (OverlayElement.SOC_NAME in els) {
+                when (s.cardForm) {
+                    CardForm.ROUNDED -> Box(Modifier.size(width = 3.dp, height = 12.dp).background(s.accent, RoundedCornerShape(2.dp)))
+                    CardForm.CHAMFER -> Text("//", style = osdLabel(10.sp, s.accent))
+                    else -> Unit
+                }
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    (stats.socModel ?: "PULSE").uppercase(),
+                    style = osdLabel(10.5.sp, if (s.cardForm == CardForm.CHAMFER) s.accent else s.inkDim),
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            if (OverlayElement.SESSION_TIMER in els) {
+                Text(formatTimer(stats.sessionElapsedMs), style = osdMeta(11.5.sp, s.inkDim))
+            }
+        }
+    }
+    if (els.any(OverlayElement.FPS, OverlayElement.FPS_TREND)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (OverlayElement.FPS in els) {
+                BigFps(stats.fps?.fps, 48.sp)
+                Spacer(Modifier.width(10.dp))
+            }
+            Column {
+                Text(fpsTag(s), style = osdLabel(10.5.sp, s.accent))
+                if (OverlayElement.FPS_TREND in els) {
                     Text(
-                        stats.socModel ?: "PULSE",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        "avg ${fmt1(stats.fps?.avgFps)} · low ${fpsText(stats.fps?.onePercentLowFps)} · ${fmt1(stats.fps?.frameTimeMs)} ms",
+                        style = osdMeta(11.sp, s.inkDim),
+                        maxLines = 1,
                     )
                 }
-                if (OverlayElement.SESSION_TIMER in els) {
-                    Spacer(Modifier.size(2.dp))
-                    Text(formatTimer(stats.sessionElapsedMs), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
             }
         }
-        // FPS hero + trend
-        if (els.any(OverlayElement.FPS, OverlayElement.FPS_TREND)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (OverlayElement.FPS in els) BigFps(stats.fps?.fps)
-                if (OverlayElement.FPS_TREND in els) {
-                    Column {
-                        Text("AVG ${fpsText(stats.fps?.avgFps)}", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("LOW ${fpsText(stats.fps?.onePercentLowFps)}", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("${fmt1(stats.fps?.frameTimeMs)} ms", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    stats.fps?.recentFps?.let { Sparkline(it, primary, Modifier.size(width = 64.dp, height = 22.dp)) }
-                }
-            }
+        if (OverlayElement.FPS_TREND in els) {
+            stats.fps?.recentFps?.let { Sparkline(it, s, Modifier.fillMaxWidth().height(30.dp), grid = true) }
         }
-        // GPU
-        if (els.any(OverlayElement.GPU_LOAD, OverlayElement.GPU_CLOCK, OverlayElement.GPU_TEMP, OverlayElement.POWER, OverlayElement.BATTERY_LEFT)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                if (OverlayElement.GPU_LOAD in els) Metric("GPU", pct(t.gpuLoadPercent), "%", loadColor(t.gpuLoadPercent))
-                if (OverlayElement.GPU_CLOCK in els) Metric("GPU", num(t.gpuMhz), "MHz", tertiary)
-                if (OverlayElement.GPU_TEMP in els) Metric("GPU", num(t.gpuTempC), "°C", tempColor(t.gpuTempC))
-                if (OverlayElement.POWER in els) Metric("PWR", powerValue(stats), "W", MaterialTheme.colorScheme.onSurface)
-                if (OverlayElement.BATTERY_LEFT in els) Metric("BAT", leftText(stats.minutesLeft), if (t.isDischarging) "LEFT" else "FULL", MaterialTheme.colorScheme.onSurface)
-            }
+        Divider(s)
+    }
+    MetricRows(stats, els, s)
+    if (OverlayElement.CORE_BARS in els && t.cpuCoreLoadsPercent.isNotEmpty()) {
+        Text(
+            if (s.cardForm == CardForm.CHAMFER) "CORES [${t.cpuCoreLoadsPercent.size}]" else "CORES",
+            style = osdLabel(9.5.sp, s.inkDim),
+        )
+        CoreBars(t.cpuCoreLoadsPercent, s, Modifier.fillMaxWidth().height(30.dp))
+    }
+    if (OverlayElement.AUTOTDP in els) {
+        stats.autoTdp?.let { a ->
+            a.note?.let { NotePill(it, if (it.startsWith("COOLING")) s.hot else s.warn) }
+            CapsLine(a, s)
         }
-        // CPU + per-core bars
-        if (els.any(OverlayElement.CPU_LOAD, OverlayElement.CPU_CLOCK, OverlayElement.CPU_TEMP, OverlayElement.CORE_BARS)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                if (OverlayElement.CPU_LOAD in els) Metric("CPU", pct(t.cpuLoadPercent), "%", loadColor(t.cpuLoadPercent))
-                if (OverlayElement.CPU_CLOCK in els) Metric("CPU", ghz(t.cpuClocksMhz.values.maxOrNull()), "GHz", primary)
-                if (OverlayElement.CPU_TEMP in els) Metric("CPU", num(t.cpuTempC), "°C", tempColor(t.cpuTempC))
-                if (OverlayElement.CORE_BARS in els && t.cpuCoreLoadsPercent.isNotEmpty()) {
-                    CoreBars(t.cpuCoreLoadsPercent, primary, Modifier.size(width = 60.dp, height = 22.dp))
-                }
-            }
-        }
-        // RAM
-        if (OverlayElement.RAM in els) {
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Metric(
-                    "RAM",
-                    if (t.ramUsedMb != null && t.ramTotalMb != null) {
-                        "${t.ramUsedMb / 1024}.${(t.ramUsedMb % 1024) * 10 / 1024}/${t.ramTotalMb / 1024}"
-                    } else {
-                        "—"
-                    },
-                    "GB",
-                    MaterialTheme.colorScheme.onSurface,
-                )
-                Metric("RAM", pct(t.ramUsedPercent), "%", MaterialTheme.colorScheme.onSurface)
-            }
-        }
-        if (OverlayElement.AUTOTDP in els) ProfileOrAutoTdp(stats, showClocks = true)
+        FooterStrip(stats, els, s, showTimer = false)
     }
 }
 
-/**
- * The AutoTDP live readout (per-cluster caps + clocks + learning) when a session is active, else the
- * plain profile/tier banner. AutoTDP replaces the banner because it already names itself.
- */
+// ── Shared rows ────────────────────────────────────────────────────────────────────────────────────────────
+
+/** GPU / CPU / RAM / PWR rows: label, load (+ bar), clock, temperature — each cell only if its item is on. */
 @Composable
-private fun ProfileOrAutoTdp(stats: OverlayStats, showClocks: Boolean) {
-    val auto = stats.autoTdp
-    when {
-        auto != null -> AutoTdpRow(auto, showClocks)
-        stats.profileLabel.isNotBlank() -> Text(
-            stats.profileLabel.uppercase(),
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary,
+private fun MetricRows(stats: OverlayStats, els: Set<OverlayElement>, s: PulseStyle) {
+    val t = stats.telemetry
+    val ruled = s.cardForm == CardForm.SQUARE || s.cardForm == CardForm.GLASS
+    Column(verticalArrangement = Arrangement.spacedBy(if (ruled) 0.dp else 5.dp)) {
+        if (els.any(OverlayElement.GPU_LOAD, OverlayElement.GPU_CLOCK, OverlayElement.GPU_TEMP)) {
+            MetricRow(
+                "GPU", s, ruled,
+                load = if (OverlayElement.GPU_LOAD in els) t.gpuLoadPercent else null,
+                showLoad = OverlayElement.GPU_LOAD in els,
+                clock = if (OverlayElement.GPU_CLOCK in els) "${num(t.gpuMhz)} MHz" else null,
+                temp = if (OverlayElement.GPU_TEMP in els) t.gpuTempC else null,
+                showTemp = OverlayElement.GPU_TEMP in els,
+            )
+        }
+        if (els.any(OverlayElement.CPU_LOAD, OverlayElement.CPU_CLOCK, OverlayElement.CPU_TEMP)) {
+            MetricRow(
+                "CPU", s, ruled,
+                load = if (OverlayElement.CPU_LOAD in els) t.cpuLoadPercent else null,
+                showLoad = OverlayElement.CPU_LOAD in els,
+                clock = if (OverlayElement.CPU_CLOCK in els) "${ghz(t.cpuClocksMhz.values.maxOrNull())} GHz" else null,
+                temp = if (OverlayElement.CPU_TEMP in els) t.cpuTempC else null,
+                showTemp = OverlayElement.CPU_TEMP in els,
+            )
+        }
+        if (OverlayElement.RAM in els) {
+            RowFrame("RAM", s, ruled) {
+                val gb = t.ramUsedMb?.let { String.format(java.util.Locale.US, "%.1f", it / 1024f) } ?: "—"
+                Num(gb, 13.5.sp, s.ink)
+                Spacer(Modifier.width(4.dp))
+                Text("GB", style = osdMeta(10.5.sp, s.inkDim))
+                Spacer(Modifier.weight(1f))
+                t.ramUsedPercent?.let { Text("$it %", style = osdMeta(11.sp, s.inkDim)) }
+            }
+        }
+        if (els.any(OverlayElement.POWER, OverlayElement.BATTERY_LEFT)) {
+            RowFrame("PWR", s, ruled) {
+                if (OverlayElement.POWER in els) {
+                    Num("${powerValue(stats)} W", 13.5.sp, powerColor(stats, s))
+                }
+                Spacer(Modifier.weight(1f))
+                if (OverlayElement.BATTERY_LEFT in els) {
+                    Text(
+                        (if (t.isDischarging) "" else "full in ") + leftText(stats.minutesLeft) +
+                            if (s.cardForm == CardForm.CHAMFER && t.isDischarging) " LEFT" else "",
+                        style = osdMeta(12.sp, s.ink),
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetricRow(
+    label: String,
+    s: PulseStyle,
+    ruled: Boolean,
+    load: Int?,
+    showLoad: Boolean,
+    clock: String?,
+    temp: Int?,
+    showTemp: Boolean,
+) {
+    RowFrame(label, s, ruled) {
+        if (showLoad) {
+            Num("${pct(load)}%", 13.5.sp, s.ink, Modifier.width(40.dp))
+            if (!ruled) {
+                LoadBar(load, s, Modifier.width(if (s.cardForm == CardForm.CHAMFER) 54.dp else 40.dp).height(if (s.cardForm == CardForm.CHAMFER) 8.dp else 4.dp))
+            }
+        }
+        Spacer(Modifier.weight(1f))
+        clock?.let { Text(it, style = osdMeta(12.sp, s.inkDim), maxLines = 1) }
+        if (showTemp) {
+            Spacer(Modifier.width(8.dp))
+            if (temp != null) {
+                TempValue(temp, 13.5.sp, Modifier.widthIn(min = 30.dp), Alignment.CenterEnd)
+            } else {
+                Num("—", 13.5.sp, s.inkDim, Modifier.widthIn(min = 30.dp), TextAlign.End)
+            }
+        }
+    }
+}
+
+/** One labelled row; Ronin and Ad Astra draw it as a ruled table line. */
+@Composable
+private fun RowFrame(label: String, s: PulseStyle, ruled: Boolean, content: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (ruled) {
+                    Modifier
+                        .drawWithContent {
+                            drawContent()
+                            drawLine(Color.White.copy(alpha = 0.07f), Offset(0f, size.height), Offset(size.width, size.height), 1f)
+                        }
+                        .padding(vertical = 4.dp)
+                } else {
+                    Modifier
+                },
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = osdLabel(10.sp, s.inkDim), modifier = Modifier.width(if (s.cardForm == CardForm.GLASS) 44.dp else 40.dp), maxLines = 1)
+        content()
+    }
+}
+
+@Composable
+private fun LoadBar(load: Int?, s: PulseStyle, modifier: Modifier) {
+    val f = ((load ?: 0) / 100f).coerceIn(0f, 1f)
+    Canvas(modifier) {
+        if (s.cardForm == CardForm.CHAMFER) {
+            val n = 8
+            val gap = 2.dp.toPx()
+            val w = (size.width - gap * (n - 1)) / n
+            val lit = (f * n).roundToInt()
+            for (i in 0 until n) {
+                val c = when {
+                    i >= lit -> s.track
+                    i == lit - 1 && f > 0.9f -> s.warn
+                    else -> s.accent
+                }
+                drawRect(c, Offset(i * (w + gap), 0f), Size(w, size.height))
+            }
+        } else {
+            val r = CornerRadius(size.height / 2)
+            drawRoundRect(s.track, cornerRadius = r)
+            drawRoundRect(
+                Brush.horizontalGradient(listOf(s.accent.copy(alpha = 0.5f), if (f > 0.9f) s.warn else s.accent)),
+                size = Size(size.width * f, size.height),
+                cornerRadius = r,
+            )
+        }
+    }
+}
+
+/** The AutoTDP / profile strip ("AUTOTDP · EFFICIENT · 60" + the session timer). */
+@Composable
+private fun FooterStrip(stats: OverlayStats, els: Set<OverlayElement>, s: PulseStyle, showTimer: Boolean) {
+    val a = stats.autoTdp
+    val text: String? = when {
+        OverlayElement.AUTOTDP !in els -> null
+        a != null -> listOfNotNull(
+            "AUTOTDP",
+            a.biasLabel?.uppercase(),
+            if (a.targetFps <= 0) "MAX" else "${a.targetFps}",
+        ).joinToString(if (s.cardForm == CardForm.CHAMFER) "::" else " · ")
+        stats.profileLabel.isNotBlank() -> stats.profileLabel.uppercase()
+        else -> null
+    }
+    if (text == null && !showTimer) return
+    val boxed = s.cardForm == CardForm.ROUNDED || s.cardForm == CardForm.CHAMFER
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (boxed) {
+                    val shape = if (s.cardForm == CardForm.CHAMFER) {
+                        androidx.compose.foundation.shape.CutCornerShape(topStart = 6.dp, bottomEnd = 6.dp)
+                    } else {
+                        RoundedCornerShape(10.dp)
+                    }
+                    val tone = if (s.cardForm == CardForm.CHAMFER) s.accent2 else s.accent
+                    Modifier
+                        .clip(shape)
+                        .background(tone.copy(alpha = 0.10f))
+                        .border(1.dp, tone.copy(alpha = 0.45f), shape)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                } else {
+                    Modifier
+                        .drawWithContent {
+                            drawLine(Color.White.copy(alpha = 0.08f), Offset(0f, 0f), Offset(size.width, 0f), 1f)
+                            drawContent()
+                        }
+                        .padding(top = 7.dp)
+                },
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (text != null) {
+            if (s.cardForm == CardForm.CHAMFER) {
+                Box(Modifier.size(6.dp).background(s.good))
+                Spacer(Modifier.width(7.dp))
+            } else if (s.cardForm == CardForm.ROUNDED) {
+                Text("⌇", style = osdLabel(11.sp, s.accent))
+                Spacer(Modifier.width(6.dp))
+            }
+            val tone = when (s.cardForm) {
+                CardForm.CHAMFER -> s.accent2
+                CardForm.SQUARE -> s.ink
+                CardForm.GLASS -> s.ink
+                CardForm.ROUNDED -> s.accent
+            }
+            val a2 = stats.autoTdp
+            if (s.cardForm == CardForm.GLASS && a2 != null) {
+                Text("AUTOTDP", style = osdLabel(10.sp, s.ink), maxLines = 1)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    listOfNotNull(a2.biasLabel?.lowercase(), if (a2.targetFps <= 0) "max" else "${a2.targetFps}").joinToString(", "),
+                    style = osdMeta(12.sp, s.warn),
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Text(text, style = osdLabel(10.sp, tone), maxLines = 1, modifier = Modifier.weight(1f))
+            }
+        } else {
+            Spacer(Modifier.weight(1f))
+        }
+        if (showTimer) Text(formatTimer(stats.sessionElapsedMs), style = osdMeta(11.sp, s.inkDim))
+    }
+}
+
+/** Full: what AutoTDP holds right now — per-cluster CPU caps, the GPU cap, parking and learning. */
+@Composable
+private fun CapsLine(a: AutoTdpReadout, s: PulseStyle) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("CAPS", style = osdLabel(9.sp, s.inkDim))
+        Text(
+            "CPU ${a.cpuClusters.joinToString(" ") { "${it.capPercent}%" }}" + (a.gpuCapPercent?.let { " · GPU $it%" } ?: ""),
+            style = osdMeta(11.sp, if ((a.cpuClusters.minOfOrNull { it.capPercent } ?: 100) < 100) s.good else s.ink),
+            maxLines = 1,
+            modifier = Modifier.weight(1f),
+        )
+        if (a.primeParked) Text("PARK", style = osdLabel(9.sp, s.good))
+        Text(if (a.learned) "LRN ✓" else "LRN ${a.learningPercent}%", style = osdLabel(9.sp, s.inkDim))
+    }
+}
+
+@Composable
+private fun NotePill(text: String, color: Color) {
+    val s = LocalPulseStyle.current
+    val cyber = s.cardForm == CardForm.CHAMFER
+    val shape = if (cyber) androidx.compose.foundation.shape.CutCornerShape(topStart = 6.dp, bottomEnd = 6.dp) else RoundedCornerShape(if (s.cardForm == CardForm.ROUNDED) 10.dp else 3.dp)
+    Row(
+        modifier = Modifier
+            .clip(shape)
+            .background(if (cyber) color else color.copy(alpha = 0.12f))
+            .border(1.dp, color.copy(alpha = if (cyber) 1f else 0.55f), shape)
+            .padding(horizontal = 9.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text("⚠", style = osdLabel(10.sp, if (cyber) Color.Black else color))
+        Text(
+            text,
+            style = if (s.cardForm == CardForm.GLASS) osdMeta(11.5.sp, color) else osdLabel(9.5.sp, if (cyber) Color.Black else color),
+            maxLines = 2,
         )
     }
 }
 
 @Composable
-private fun AutoTdpRow(a: AutoTdpReadout, showClocks: Boolean) {
-    val primary = MaterialTheme.colorScheme.primary
-    val tertiary = MaterialTheme.colorScheme.tertiary
-    val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
-            Text("AUTOTDP", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = primary)
-            Text("→ ${if (a.targetFps <= 0) "MAX" else "${a.targetFps}"} fps", fontSize = 9.sp, color = muted)
-            if (a.primeParked) Text("PARK", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MeterCool)
-            Text(
-                if (a.learned) "LRN ✓" else "LRN ${a.learningPercent}%",
-                fontSize = 9.sp,
-                color = muted,
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
-            Text("CPU", fontSize = 8.sp, color = muted)
-            Text(
-                a.cpuClusters.joinToString(" ") { "${it.capPercent}%" },
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = capColor(a.cpuClusters.minOfOrNull { it.capPercent } ?: 100),
-            )
-            a.gpuCapPercent?.let {
-                Text("GPU", fontSize = 8.sp, color = muted)
-                Text("$it%", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = capColor(it))
-            }
-        }
-        if (showClocks) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
-                Text("CLK", fontSize = 8.sp, color = muted)
-                Text(a.cpuClusters.joinToString("/") { ghz(it.mhz) }, fontSize = 10.sp, color = primary)
-                a.gpuMhz?.let { Text("· ${ghz(it)} G", fontSize = 10.sp, color = tertiary) }
-            }
-        }
+private fun UnlockedControls(onCyclePreset: () -> Unit, onToggleLock: () -> Unit, includeDrag: Boolean = true) {
+    val s = LocalPulseStyle.current
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (includeDrag) Text("✥ DRAG", style = osdLabel(9.sp, s.inkDim))
+        ControlChip("⤢ LAYOUT", onCyclePreset)
+        ControlChip("🔒 LOCK", onToggleLock)
     }
 }
 
 @Composable
-private fun BigFps(fps: Float?) {
+private fun ControlChip(text: String, onClick: () -> Unit) {
+    val s = LocalPulseStyle.current
     Text(
-        text = fpsText(fps),
-        style = TextStyle(
-            fontSize = 30.sp,
-            fontWeight = FontWeight.Black,
-            color = MaterialTheme.colorScheme.primary,
-            shadow = Shadow(color = Color.Black, blurRadius = 6f),
-        ),
+        text,
+        style = osdLabel(9.sp, s.accent),
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .border(1.dp, s.accent.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 3.dp),
     )
 }
 
 @Composable
-private fun Inline(label: String, value: String, color: Color) {
-    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(label, fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = color)
+private fun Divider(s: PulseStyle) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(1.dp)
+            .background(
+                if (s.cardForm == CardForm.ROUNDED) {
+                    Brush.horizontalGradient(listOf(s.accent.copy(alpha = 0.35f), Color.Transparent))
+                } else {
+                    Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0.08f), Color.White.copy(alpha = 0.08f)))
+                },
+            ),
+    )
+}
+
+// ── Numbers, sparkline, core bars ──────────────────────────────────────────────────────────────────────────
+
+@Composable
+private fun BigFps(fps: Float?, size: TextUnit) {
+    val s = LocalPulseStyle.current
+    val text = fpsText(fps)
+    val style = TextStyle(fontFamily = s.display, fontWeight = s.displayWeight, fontSize = size, color = lerp(s.accentBright, s.ink, 0.4f), letterSpacing = 0.em)
+    Box {
+        if (s.glitch) {
+            // Cyberpunk's chromatic split: the numeral offset in cyan and magenta behind the white face.
+            Text(text, style = style.copy(color = s.accent2.copy(alpha = 0.7f)), modifier = Modifier.offset(x = (-1.5).dp))
+            Text(text, style = style.copy(color = s.accent.copy(alpha = 0.7f)), modifier = Modifier.offset(x = 1.5.dp))
+        }
+        Text(text, style = if (s.cardForm == CardForm.SQUARE || s.cardForm == CardForm.GLASS) style.copy(color = s.ink) else style)
     }
 }
 
+/**
+ * A temperature: the number in its heat colour, then a small "°C" like the overlay's other units ("GB", "MHz").
+ * A bare "58°" could be read as Fahrenheit.
+ */
 @Composable
-private fun Metric(label: String, value: String, unit: String, color: Color) {
-    Column(horizontalAlignment = Alignment.Start) {
-        Text(label, fontSize = 8.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(value, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = color)
-            Text(unit, fontSize = 8.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun TempValue(tempC: Int, size: TextUnit, modifier: Modifier, align: Alignment) {
+    val s = LocalPulseStyle.current
+    val tone = tempTone(tempC, s)
+    Box(modifier, contentAlignment = align) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Num("$tempC", size, tone)
+            Text("°C", style = osdMeta(size * 0.72f, tone), maxLines = 1, modifier = Modifier.padding(start = 1.dp, bottom = 1.dp))
         }
     }
 }
 
 @Composable
-private fun CoreBars(values: List<Int>, color: Color, modifier: Modifier) {
-    val muted = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
-    Canvas(modifier) {
-        val n = values.size
-        if (n == 0) return@Canvas
-        val gap = 2f
-        val barW = ((size.width - gap * (n - 1)) / n).coerceAtLeast(1f)
-        values.forEachIndexed { i, v ->
-            val x = i * (barW + gap)
-            // faint full-height track + filled portion
-            drawRect(color = muted, topLeft = Offset(x, 0f), size = Size(barW, size.height))
-            val h = size.height * (v / 100f).coerceIn(0f, 1f)
-            drawRect(color = color, topLeft = Offset(x, size.height - h), size = Size(barW, h))
-        }
+private fun Num(text: String, size: TextUnit, color: Color, modifier: Modifier = Modifier, align: TextAlign? = null) {
+    val s = LocalPulseStyle.current
+    // Numerals in the theme's display face, except Ad Astra/Ronin small numbers which read better in the
+    // body face at this size (the boards use them that way).
+    val family = when (s.cardForm) {
+        CardForm.CHAMFER -> s.meta
+        CardForm.GLASS -> s.display
+        else -> s.display
     }
+    Text(
+        text,
+        style = TextStyle(fontFamily = family, fontWeight = FontWeight.SemiBold, fontSize = size, color = color),
+        modifier = modifier,
+        textAlign = align,
+        maxLines = 1,
+    )
 }
 
 @Composable
-private fun Sparkline(values: List<Float>, color: Color, modifier: Modifier) {
+private fun Sparkline(values: List<Float>, s: PulseStyle, modifier: Modifier, grid: Boolean = false) {
     if (values.size < 2) return
     val min = values.minOrNull() ?: return
     val max = values.maxOrNull() ?: return
-    // Use a minimum span so small frame-to-frame jitter doesn't get amplified into a "seismograph".
+    // A minimum span so small frame-to-frame jitter doesn't get amplified into a "seismograph".
     val range = (max - min).coerceAtLeast(15f)
     Canvas(modifier) {
+        if (grid) {
+            for (i in 1..2) {
+                val y = size.height * i / 3f
+                drawLine(Color.White.copy(alpha = 0.06f), Offset(0f, y), Offset(size.width, y), 1f)
+            }
+        }
         val stepX = size.width / (values.size - 1)
-        var prev: Offset? = null
+        val path = Path()
         values.forEachIndexed { i, v ->
-            val p = Offset(i * stepX, size.height - ((v - min) / range) * size.height)
-            prev?.let { drawLine(color, it, p, strokeWidth = 2f) }
-            prev = p
+            val p = Offset(i * stepX, size.height - ((v - min) / range).coerceIn(0f, 1f) * (size.height - 4f) - 2f)
+            if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+        }
+        val brush = if (s.cardForm == CardForm.CHAMFER) Brush.horizontalGradient(listOf(s.accent2, s.accent)) else Brush.horizontalGradient(listOf(s.accent, s.accent))
+        val lineColor = if (s.cardForm == CardForm.SQUARE) s.ink else null
+        drawPath(path, lineColor?.let { Brush.horizontalGradient(listOf(it, it)) } ?: brush, alpha = 0.25f * s.glow, style = Stroke(5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(path, lineColor?.let { Brush.horizontalGradient(listOf(it, it)) } ?: brush, style = Stroke(1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+        val last = values.last()
+        drawCircle(
+            if (s.cardForm == CardForm.SQUARE) s.accent else s.accentBright,
+            radius = 2.6.dp.toPx(),
+            center = Offset(size.width, size.height - ((last - min) / range).coerceIn(0f, 1f) * (size.height - 4f) - 2f),
+        )
+    }
+}
+
+@Composable
+private fun CoreBars(values: List<Int>, s: PulseStyle, modifier: Modifier) {
+    Canvas(modifier) {
+        val n = values.size
+        if (n == 0) return@Canvas
+        val gap = 5.dp.toPx()
+        val barW = ((size.width - gap * (n - 1)) / n).coerceAtLeast(1f)
+        values.forEachIndexed { i, v ->
+            val x = i * (barW + gap)
+            val f = (v / 100f).coerceIn(0.06f, 1f)
+            val h = size.height * f
+            val prime = n > 2 && i >= n - 2
+            when (s.cardForm) {
+                CardForm.CHAMFER -> {
+                    // Stacked segments: magenta for the main cores, cyan for the prime cores.
+                    val seg = 3.dp.toPx()
+                    val segGap = 2.dp.toPx()
+                    val count = (size.height / (seg + segGap)).toInt()
+                    val lit = (f * count).roundToInt()
+                    for (k in 0 until count) {
+                        val y = size.height - (k + 1) * (seg + segGap) + segGap
+                        drawRect(if (k < lit) (if (prime) s.accent2 else s.accent) else s.track, Offset(x, y), Size(barW, seg))
+                    }
+                }
+                CardForm.SQUARE -> drawRect(if (v > 70) s.ink else s.inkDim.copy(alpha = 0.6f), Offset(x, size.height - h), Size(barW, h))
+                CardForm.GLASS -> drawRoundRect(
+                    Brush.verticalGradient(if (v > 75) listOf(Color(0xFFFFE3B8), s.warn) else listOf(s.accent, s.accent.copy(alpha = 0.35f)), startY = size.height - h, endY = size.height),
+                    Offset(x, size.height - h), Size(barW, h), CornerRadius(2.dp.toPx()),
+                )
+                CardForm.ROUNDED -> drawRoundRect(
+                    Brush.verticalGradient(listOf(lerp(s.accent, s.accentBright, f), s.accentDeep), startY = size.height - h, endY = size.height),
+                    Offset(x, size.height - h), Size(barW, h), CornerRadius(2.dp.toPx()),
+                )
+            }
         }
     }
 }
 
-// ── formatting / color helpers ──────────────────────────────────────────────
+// ── Type ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+@Composable
+private fun osdLabel(size: TextUnit, color: Color): TextStyle {
+    val s = LocalPulseStyle.current
+    val family = if (s.cardForm == CardForm.CHAMFER) s.meta else s.label
+    val wide = s.label == com.kei.pulse.ui.theme.Michroma
+    return TextStyle(
+        fontFamily = family,
+        fontWeight = FontWeight.Bold,
+        fontSize = if (wide) size * 0.8f else size,
+        color = color,
+        letterSpacing = (if (wide) 0.12f else 0.14f).em,
+    )
+}
+
+@Composable
+private fun osdMeta(size: TextUnit, color: Color): TextStyle {
+    val s = LocalPulseStyle.current
+    return TextStyle(fontFamily = s.meta, fontWeight = FontWeight.Medium, fontSize = size, color = color)
+}
+
+private fun fpsTag(s: PulseStyle): String = when (s.labelMark) {
+    LabelMark.SLASH -> "/ FPS"
+    else -> "FPS"
+}
+
+// ── formatting / color helpers ─────────────────────────────────────────────────────────────────────────────
 
 private fun num(v: Int?): String = v?.toString() ?: "—"
 private fun pct(v: Int?): String = v?.toString() ?: "—"
@@ -472,12 +898,12 @@ private fun fmt1(v: Float?): String = v?.let { String.format(java.util.Locale.US
 private fun ghz(mhz: Int?): String = mhz?.let { String.format(java.util.Locale.US, "%.2f", it / 1000f) } ?: "—"
 private fun fpsText(fps: Float?): String = fps?.takeIf { it > 0f }?.roundToInt()?.toString() ?: "—"
 
-/** Battery time-left: "2h14m" / "47m", or "—" when not estimable (charging, idle draw, unknown capacity). */
+/** Battery time-left: "2 h 14 m" / "47 m", or "—" when not estimable (charging, idle draw, unknown capacity). */
 private fun leftText(minutes: Int?): String {
     val m = minutes ?: return "—"
     val h = m / 60
     val mm = m % 60
-    return if (h > 0) "${h}h${mm}m" else "${mm}m"
+    return if (h > 0) "$h h ${"%02d".format(mm)} m" else "$mm m"
 }
 
 /** Power readout: "3.4" (system draw on battery) or "⚡18.5" (charge rate while plugged in); "—" when unknown. */
@@ -486,19 +912,22 @@ private fun powerValue(stats: OverlayStats): String {
     return if (stats.powerIsCharging) "⚡$v" else v
 }
 
+/** The draw turns amber while AutoTDP reports a note (over the mode's watt limit, or the chip is hot). */
+private fun powerColor(stats: OverlayStats, s: PulseStyle): Color =
+    if (stats.autoTdp?.note != null && !stats.powerIsCharging) s.warn else s.ink
+
 // Mirrors AutoTuneController.THERMAL_C (the hard thermal trip): the pill must light when the controller
 // starts thermal-limping, not 5 °C later — keep these two in sync.
 private const val THROTTLE_TEMP_C = 85
 private fun isThrottling(t: TelemetrySnapshot): Boolean =
     (t.cpuTempC ?: 0) >= THROTTLE_TEMP_C || (t.gpuTempC ?: 0) >= THROTTLE_TEMP_C
 
-private fun tempColor(c: Int?): Color = meterTempColor(c)
-private fun loadColor(p: Int?): Color = meterLoadColor(p)
-
-// AutoTDP caps: a trimmed domain (below 100%) is the savings — show it green; full clocks stay neutral.
-@Composable
-private fun capColor(percent: Int): Color =
-    if (percent >= 100) MaterialTheme.colorScheme.onSurface else MeterCool
+/** Temperatures read in the accent until warm, amber from 75 °C, red from the 85 °C trip. */
+private fun tempTone(c: Int, s: PulseStyle): Color = when {
+    c >= THROTTLE_TEMP_C -> s.hot
+    c >= 75 -> s.warn
+    else -> if (s.cardForm == CardForm.SQUARE) s.ink else s.accent
+}
 
 private fun formatTimer(ms: Long): String {
     val s = ms / 1000

@@ -10,6 +10,7 @@ class SocDetectorTest {
     fun mapsKnownCodenamesToFriendlyNames() {
         assertEquals("Dragonwing Q8", SocDetector.displayName("CQ8725S")) // AYN Odin 3
         assertEquals("SD 8 Gen 2", SocDetector.displayName("QCS8550"))    // RP6 / AYN Thor
+        assertEquals("SD 8 Elite", SocDetector.displayName("SM8750P"))    // AYANEO Pocket FIT Elite
     }
 
     @Test

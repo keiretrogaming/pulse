@@ -93,6 +93,19 @@ object InputComboParser {
         return current to fired
     }
 
+    /**
+     * One chord episode = one bar toggle. A release+re-press (or a bounce) inside this window after a
+     * fire is swallowed — the 2026-07-16 Megabonk incident was a DOUBLE-TOGGLE 857 ms apart (open, then
+     * combo-close 0.86 s later) whose second focus flip force-released Winlator's pointer capture and
+     * left the pad dead. 1.5 s is far above any accidental re-fire and far below a deliberate re-toggle.
+     * `null` lastFireAtMs = never fired (a 0L sentinel would wrongly suppress a fire in the first 1.5 s
+     * of a monotonic clock). Pure so the watcher's gate is testable off-device.
+     */
+    const val ACTION_COOLDOWN_MS = 1500L
+
+    fun actionAllowed(lastFireAtMs: Long?, nowMs: Long): Boolean =
+        lastFireAtMs == null || nowMs - lastFireAtMs >= ACTION_COOLDOWN_MS
+
     /** Persisted form: the button names joined by '+'. */
     fun encode(combo: Set<String>): String = combo.sorted().joinToString("+")
 

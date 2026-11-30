@@ -40,7 +40,7 @@ object QuickSettingsTilePrompt {
         statusBarManager.requestAddTileService(
             ComponentName(activity, PerformanceTileService::class.java),
             activity.getString(R.string.tile_label),
-            Icon.createWithResource(activity, R.drawable.ic_tile_underclock),
+            Icon.createWithResource(activity, R.drawable.ic_tile_pulse),
             activity.mainExecutor,
         ) { result ->
             onResult(result.toTileAddResult())

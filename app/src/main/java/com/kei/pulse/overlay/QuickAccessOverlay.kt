@@ -13,6 +13,7 @@ import android.view.WindowManager
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.content.getSystemService
+import com.kei.pulse.data.PulseLog
 import com.kei.pulse.model.AppSettings
 import com.kei.pulse.model.PerAppConfig
 import com.kei.pulse.ui.theme.PulseTheme
@@ -29,7 +30,17 @@ import kotlin.math.roundToInt
  * Reuses [OverlayViewHost]; all WindowManager ops are marshalled to the main thread (the watcher feeds it
  * from Dispatchers.IO). Width comes from the unit-tested [QuickAccess.widthPx].
  */
-class QuickAccessOverlay(private val context: Context) {
+class QuickAccessOverlay(
+    private val context: Context,
+    /**
+     * This DEVICE's AutoTDP fps-target options at construction — feeds the "Frame target" chips. NO
+     * default: the grid is derived from the live panel ([PerAppConfig.fpsTargetsFor]), and any hardcoded
+     * stand-in here would be a second, silently-wrong copy of a device fact. The grid can MOVE at runtime
+     * (the Thor's vendor tile / dual-screen assistant switches its ceiling 120↔60), so the service keeps it
+     * current through [updateFpsOptions].
+     */
+    initialFpsOptions: List<Int>,
+) {
 
     private val windowManager = context.getSystemService<WindowManager>()
     private val main = Handler(Looper.getMainLooper())
@@ -39,6 +50,10 @@ class QuickAccessOverlay(private val context: Context) {
     private val perAppFlow = MutableStateFlow<PerAppConfig?>(null)
     private val expandedFlow = MutableStateFlow(false)
     private val showHandleFlow = MutableStateFlow(true)
+    // LIVE, not a constructor constant: 2026-11-15 on the Thor the bar froze the grid at first use (tile 120 →
+    // 30/40/60/120); the dual-screen assistant then dropped the tile to 60, the user picked 40 and the engine —
+    // which re-reads the ceiling — silently ran 30. A chip the engine can't honor must not be offered.
+    private val fpsOptionsFlow = MutableStateFlow(initialFpsOptions)
     // Controller-nav intents from the window key listener → the panel's explicit cursor. Buffered so a key press
     // emits without a suspending collector (the panel subscribes while expanded).
     private val navIntents = MutableSharedFlow<QuickAccessNavIntent>(extraBufferCapacity = 32)
@@ -46,6 +61,8 @@ class QuickAccessOverlay(private val context: Context) {
     private var host: OverlayViewHost? = null
     private var params: WindowManager.LayoutParams? = null
     private var actions: QuickAccessActions = QuickAccessActions { }
+    // Edge guard for the attach-failure breadcrumb — show() is retried each tick while the bar should be up.
+    private var attachFailureLogged = false
     // HAT-axis D-pad edge detection: these handhelds report the D-pad as ABS_HAT0X/Y (a MotionEvent axis),
     // NOT KEYCODE_DPAD — confirmed by getevent on the Odin (M7). The generic-motion listener translates the hat
     // to nav intents; these track the last quantized direction so a held press fires once and the centering
@@ -55,6 +72,9 @@ class QuickAccessOverlay(private val context: Context) {
     // An expand requested before the window exists (the combo can fire ahead of the poll tick that calls
     // show()). Timestamped so a stale request can't pop the panel much later; honored by show().
     private var pendingExpandAtMs: Long? = null
+    // The pending request's trigger, kept alongside the timestamp so the deferred open's breadcrumb
+    // names the REAL source instead of lying with a placeholder.
+    private var pendingExpandTrigger: String? = null
 
     @Volatile
     var isShowing = false
@@ -66,11 +86,13 @@ class QuickAccessOverlay(private val context: Context) {
     fun updatePerApp(config: PerAppConfig?) { perAppFlow.value = config }
     /** Whether the floating handle is shown when collapsed (off = combo-only; window stays invisible). */
     fun updateShowHandle(show: Boolean) { showHandleFlow.value = show }
+    /** The engine's current fps-target grid (same derivation as the session's snap); an empty grid is ignored. */
+    fun updateFpsOptions(options: List<Int>) { if (options.isNotEmpty()) fpsOptionsFlow.value = options }
 
     /** Programmatic open/close/toggle — used by the controller-combo trigger. */
-    fun open() = setExpanded(true)
-    fun close() = setExpanded(false)
-    fun toggle() = setExpanded(!expandedFlow.value)
+    fun open() = setExpanded(true, "combo")
+    fun close() = setExpanded(false, "combo")
+    fun toggle() = setExpanded(!expandedFlow.value, "combo")
 
     fun show(settings: AppSettings, actions: QuickAccessActions) {
         this.actions = actions
@@ -84,6 +106,7 @@ class QuickAccessOverlay(private val context: Context) {
             newHost.setContent {
                 // Collect (don't capture) the settings for the theme so a theme change reaches a shown bar.
                 val themeSettings by settingsFlow.collectAsState()
+                val fpsOptions by fpsOptionsFlow.collectAsState()
                 PulseTheme(settings = themeSettings) {
                     QuickAccessContent(
                         statsFlow = statsFlow,
@@ -92,8 +115,9 @@ class QuickAccessOverlay(private val context: Context) {
                         expandedFlow = expandedFlow,
                         showHandleFlow = showHandleFlow,
                         navIntents = navIntents,
-                        onExpand = { setExpanded(true) },
-                        onClose = { setExpanded(false) },
+                        fpsOptions = fpsOptions,
+                        onExpand = { setExpanded(true, "handle") },
+                        onClose = { setExpanded(false, "close-button") },
                         onAction = { this.actions.dispatch(it) },
                     )
                 }
@@ -106,7 +130,7 @@ class QuickAccessOverlay(private val context: Context) {
                 if (!expandedFlow.value) return@setOnKeyListener false
                 val back = keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_BUTTON_B
                 if (back) {
-                    if (event.action == KeyEvent.ACTION_UP) setExpanded(false)
+                    if (event.action == KeyEvent.ACTION_UP) setExpanded(false, "b-button")
                     return@setOnKeyListener true
                 }
                 val intent = navKeyIntent(keyCode) ?: return@setOnKeyListener false
@@ -141,8 +165,18 @@ class QuickAccessOverlay(private val context: Context) {
                 }
                 consumed
             }
-            val added = runCatching { wm.addView(newHost.composeView, lp) }.isSuccess
-            if (!added) { newHost.onDestroyed(); return@post }
+            // Same silent-failure shape as the OSD: without this, a bar that never attached is
+            // indistinguishable in a pulled log from a bar the user simply didn't open.
+            val attach = runCatching { wm.addView(newHost.composeView, lp) }
+            if (attach.isFailure) {
+                newHost.onDestroyed()
+                if (!attachFailureLogged) {
+                    attachFailureLogged = true
+                    PulseLog.e("PulseQA", "bar attach FAILED — handle not drawn", attach.exceptionOrNull())
+                }
+                return@post
+            }
+            attachFailureLogged = false
             newHost.onResumed()
             host = newHost
             params = lp
@@ -150,9 +184,11 @@ class QuickAccessOverlay(private val context: Context) {
             // Honor a combo press that landed before the window existed (recent only — a stale request
             // must not pop the panel out of nowhere).
             val pending = pendingExpandAtMs
+            val pendingTrigger = pendingExpandTrigger
             pendingExpandAtMs = null
+            pendingExpandTrigger = null
             if (pending != null && System.currentTimeMillis() - pending <= PENDING_EXPAND_MAX_AGE_MS) {
-                setExpanded(true)
+                setExpanded(true, "${pendingTrigger ?: "combo"}-pending")
             }
         }
     }
@@ -166,19 +202,30 @@ class QuickAccessOverlay(private val context: Context) {
             host = null
             params = null
             isShowing = false
+            if (expandedFlow.value) {
+                PulseLog.i("PulseQA", "bar close reason=hidden")
+            }
             expandedFlow.value = false
             pendingExpandAtMs = null
+            pendingExpandTrigger = null
         }
     }
 
-    private fun setExpanded(expanded: Boolean) {
+    private fun setExpanded(expanded: Boolean, trigger: String) {
         main.post {
             val lp = params
             if (lp == null) {
                 // Window not created yet — the old silent return here made a fast combo press do NOTHING.
                 // Record the intent; show() applies it as soon as the window exists.
                 pendingExpandAtMs = if (expanded) System.currentTimeMillis() else null
+                pendingExpandTrigger = if (expanded) trigger else null
                 return@post
+            }
+            // One durable breadcrumb per REAL open/close transition (never per repeated request) — makes
+            // "the bar didn't open / opened by itself" diagnosable from a pulled log.
+            if (expandedFlow.value != expanded) {
+                if (expanded) PulseLog.i("PulseQA", "bar open trigger=$trigger")
+                else PulseLog.i("PulseQA", "bar close reason=$trigger")
             }
             expandedFlow.value = expanded
             applyGeometry(lp, expanded)

@@ -36,6 +36,8 @@ sealed interface QuickAccessAction {
     data class SetRgbColor(val color: Int) : QuickAccessAction
     data class SetOverlayEnabled(val enabled: Boolean) : QuickAccessAction
     data class SetOverlayPreset(val preset: OverlayPreset) : QuickAccessAction
+    /** Size of the Detailed or Full overlay, percent ([com.kei.pulse.model.OverlayScale]). Global. */
+    data class SetOverlayScale(val preset: OverlayPreset, val percent: Int) : QuickAccessAction
     data class SetFanSmart(val enabled: Boolean) : QuickAccessAction
     /** Global system controls (set-and-leave, like the Deck) — applied directly to the device, not stored in
      *  [AppSettings]; the panel reflects the live value from telemetry. */
@@ -90,6 +92,8 @@ object QuickAccess {
             settings.copy(overlayEnabled = action.enabled)
         is QuickAccessAction.SetOverlayPreset ->
             settings.copy(overlayPreset = action.preset, overlayElements = action.preset.elements)
+        is QuickAccessAction.SetOverlayScale ->
+            com.kei.pulse.model.OverlayScale.with(settings, action.preset, action.percent)
         is QuickAccessAction.SetFanSmart ->
             settings.copy(fanSmartEnabled = action.enabled)
         is QuickAccessAction.SetBrightness, is QuickAccessAction.SetVolume ->
@@ -120,6 +124,7 @@ object QuickAccess {
         is QuickAccessAction.SetRgbColor -> "SetRgbColor #%08X".format(action.color)
         is QuickAccessAction.SetOverlayEnabled -> "SetOverlayEnabled ${action.enabled}"
         is QuickAccessAction.SetOverlayPreset -> "SetOverlayPreset ${action.preset}"
+        is QuickAccessAction.SetOverlayScale -> "SetOverlayScale ${action.preset} ${action.percent}%"
         is QuickAccessAction.SetFanSmart -> "SetFanSmart ${action.enabled}"
         is QuickAccessAction.SetBrightness -> "SetBrightness ${action.percent}"
         is QuickAccessAction.SetVolume -> "SetVolume ${action.percent}"

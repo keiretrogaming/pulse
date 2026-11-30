@@ -72,6 +72,20 @@ object QuickAccessPerApp {
             else -> false                          // a tier/Custom binding ⇒ AutoTDP not active for this app
         }
 
+    /**
+     * The power tier in force for the game: its own tier binding, else — when it has NO binding — the global
+     * tier it follows. Null when the game is on AutoTDP, explicitly Stock, or bound to a saved display profile.
+     *
+     * The fallback mirrors [effectiveAutoTdpOn] (a null binding inherits the global). Without it the bar showed
+     * no mode selected and HID the Custom rows over an unbound game while the device was running the global
+     * Custom tier (GitHub #31) — so the only levers for that game were unreachable in-game.
+     */
+    fun effectiveTier(config: PerAppConfig?, globalTierLabel: String?): com.kei.pulse.model.PowerTier? =
+        when (val binding = config?.profileBinding) {
+            null -> com.kei.pulse.model.PowerTier.entries.firstOrNull { it.label == globalTierLabel }
+            else -> PerAppConfig.tierFromBinding(binding)
+        }
+
     /** The game's effective AutoTDP fps target — its per-app value, else the global default. */
     fun effectiveFps(config: PerAppConfig?, globalFps: Int): Int = config?.fpsTarget ?: globalFps
 

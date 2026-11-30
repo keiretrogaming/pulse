@@ -12,15 +12,20 @@ class RootCommandRunner(
 ) {
 
     val isAvailable: Boolean
-        get() = rootExec.pServerAvailable
+        get() = rootExec.rootAvailable
 
+    /**
+     * A root FAILURE is a failed Result — it used to come back as `success(null)` (the null reply wrapped in
+     * runCatching), so an apply during a root outage counted as applied. A throw writing the script file is
+     * a failure too.
+     */
     suspend fun executeScript(script: String): Result<String?> = withContext(dispatcher) {
         runCatching {
-            RootSupport.runGeneratedScript(
+            RootSupport.runGeneratedScriptResult(
                 context = context,
                 scriptName = "apply-frequencies.sh",
                 scriptContents = script,
             )
-        }
+        }.fold(onSuccess = { it }, onFailure = { Result.failure(it) })
     }
 }

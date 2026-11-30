@@ -53,8 +53,12 @@ object AutoTdpReplay {
         }
     }
 
-    /** Replay a parsed capture; requires the one-shot `AUTOTDP-SESSION` header (controller config + policies). */
-    fun replay(capture: ParsedCapture): Result {
+    /**
+     * Replay a parsed capture; requires the one-shot `AUTOTDP-SESSION` header (controller config + policies).
+     * [rails] overrides the header's `rails=` (a capture taken before a rail existed, replayed WITH it — open-loop:
+     * which decisions the rail changes on real inputs, never what fps it would have produced).
+     */
+    fun replay(capture: ParsedCapture, rails: Set<com.kei.pulse.model.ControllerRail>? = null): Result {
         val header = requireNotNull(capture.header) {
             "capture has no AUTOTDP-SESSION header — re-capture with a build that emits it (AUTO_DEBUG on)"
         }
@@ -66,6 +70,9 @@ object AutoTdpReplay {
             targetFps = header.targetFps
             bias = header.bias
             wattCapAndSettleEnabled = header.wattCapAndSettle
+            this.rails = rails ?: header.rails
+            val cpuIds = header.policies.filterNot { it.isGpu }.map { it.id }.toSet()
+            unwrittenCpuIds = cpuIds - (header.maxWriteIds ?: AutoTuneController.autoTdpMaxWriteIds(header.policies))
         }
         // Seed from the recorded opening caps so the replay starts where the recording did — otherwise a
         // session warm-started to TRIMMED caps and RAISING back replays degenerately (a fresh controller at
@@ -93,7 +100,9 @@ object AutoTdpReplay {
             cpuPeakPercent = t.cpuPeak,
             cpuCorePeakPercent = t.cpuCorePeak,
             worstFrameMs = t.worstFrameMs,
+            lateFrames = t.late,
         )
 
-    fun replay(text: String): Result = replay(AutoTdpLogParser.parse(text))
+    fun replay(text: String, rails: Set<com.kei.pulse.model.ControllerRail>? = null): Result =
+        replay(AutoTdpLogParser.parse(text), rails)
 }

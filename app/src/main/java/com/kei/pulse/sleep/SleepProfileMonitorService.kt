@@ -17,6 +17,7 @@ import androidx.core.content.getSystemService
 import com.kei.pulse.AppContainer
 import com.kei.pulse.MainActivity
 import com.kei.pulse.R
+import com.kei.pulse.data.PulseLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -28,7 +29,8 @@ import kotlinx.coroutines.sync.withLock
 
 class SleepProfileMonitorService : Service() {
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val serviceScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.IO + com.kei.pulse.data.BackgroundErrors.handler("PulseSleepProfile"))
     private val transitionMutex = Mutex()
     private val container by lazy { AppContainer(this) }
     private var receiverRegistered = false
@@ -101,7 +103,10 @@ class SleepProfileMonitorService : Service() {
                 val settings = container.settingsStorage.settings.first()
                 val profileId = settings.sleepProfileId
                 if (!settings.sleepProfileEnabled || profileId == null) return@withLock
-                container.repository.applySleepProfile(profileId)
+                runCatching { container.repository.applySleepProfile(profileId) }.fold(
+                    onSuccess = { PulseLog.i(TAG, "sleep apply profile=$profileId ok=true") },
+                    onFailure = { PulseLog.e(TAG, "sleep apply profile=$profileId FAILED", it) },
+                )
             }
         }
     }
@@ -111,7 +116,18 @@ class SleepProfileMonitorService : Service() {
             transitionMutex.withLock {
                 val settings = container.settingsStorage.settings.first()
                 if (!settings.sleepProfileEnabled) return@withLock
-                container.repository.restorePreSleepState()
+                // Waking puts the pre-sleep caps back, which widens the GPU floor like any apply. Re-pin the
+                // user's ambient floors — unless a game session is live (it owns the clocks; its own exit
+                // restore does the re-pin).
+                val floors = if (container.perAppConfigStorage.restoreState.first() != null) {
+                    com.kei.pulse.model.FloorPlan.Apply.Release
+                } else {
+                    container.repository.ambientFloors()
+                }
+                runCatching { container.repository.restorePreSleepState(floors) }.fold(
+                    onSuccess = { PulseLog.i(TAG, "wake restore ok=true") },
+                    onFailure = { PulseLog.e(TAG, "wake restore FAILED — device may hold the sleep profile", it) },
+                )
             }
         }
     }
@@ -130,7 +146,7 @@ class SleepProfileMonitorService : Service() {
 
     private fun buildNotification() =
         NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_tile_underclock)
+            .setSmallIcon(R.drawable.ic_tile_pulse)
             .setContentTitle("PULSE sleep profile")
             .setContentText("Monitoring sleep and wake to restore CPU limits.")
             .setOngoing(true)
@@ -147,6 +163,11 @@ class SleepProfileMonitorService : Service() {
             .build()
 
     companion object {
+        // Deliberately NOT "PulseSleep" — that tag belongs to the watcher's screen-off poll gate. Sharing it
+        // would make a pulled log LOOK like this service was covered when it never emitted a line: false
+        // confidence is worse than a known blind spot.
+        private const val TAG = "PulseSleepProfile"
+
         private const val CHANNEL_ID = "sleep_profile_monitoring"
         private const val NOTIFICATION_ID = 31
 

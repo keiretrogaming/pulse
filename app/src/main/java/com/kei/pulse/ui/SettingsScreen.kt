@@ -9,37 +9,39 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
@@ -49,6 +51,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,15 +67,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.kei.pulse.model.AppColorSource
+import com.kei.pulse.model.AppSettings
 import com.kei.pulse.model.OverlayElement
 import com.kei.pulse.model.OverlayPreset
+import com.kei.pulse.model.PerformanceProfile
 import com.kei.pulse.model.PulseThemeId
 import com.kei.pulse.model.RgbMode
 import com.kei.pulse.model.RgbStick
-import com.kei.pulse.ui.theme.HudBackground
-import com.kei.pulse.model.AppSettings
-import com.kei.pulse.model.PerformanceProfile
 import com.kei.pulse.model.TileInteractionBehavior
+import com.kei.pulse.ui.v2.ScrollMoreHint
+import com.kei.pulse.ui.v2.fadeBelow
+import com.kei.pulse.ui.v2.hasMoreBelow
+import com.kei.pulse.ui.v2.padScroll
+import com.kei.pulse.ui.v2.padThrough
+import com.kei.pulse.ui.v2.pulseFocusRing
 import kotlin.math.roundToInt
 
 private val accentColorOptions = listOf(
@@ -84,6 +92,7 @@ private val accentColorOptions = listOf(
     0xFF9A4600.toInt(),
 )
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
@@ -97,6 +106,9 @@ fun SettingsScreen(
     onAccentColorChange: (Int) -> Unit,
     onTileTapBehaviorChange: (TileInteractionBehavior) -> Unit,
     onApplyLastProfileOnBootChange: (Boolean) -> Unit,
+    onDetailedLoggingChange: (Boolean) -> Unit = {},
+    onShareDiagnostics: () -> Unit = {},
+    latestAnomaly: String? = null,
     sleepProfileOptions: List<PerformanceProfile>,
     onSleepProfileEnabledChange: (Boolean) -> Unit,
     onSleepProfileChange: (String?) -> Unit,
@@ -116,7 +128,11 @@ fun SettingsScreen(
     overlayPreset: OverlayPreset = OverlayPreset.COMPACT,
     overlayElements: Set<OverlayElement> = OverlayPreset.COMPACT.elements,
     overlayOpacity: Int = 90,
+    /** The selected layout's size (Detailed / Full only — Compact has none). */
+    overlayScalePercent: Int = com.kei.pulse.model.OverlayScale.DEFAULT,
+    onOverlayScaleChange: (Int) -> Unit = {},
     onOverlayEnabledChange: (Boolean) -> Unit = {},
+    onOverlayProfiledOnlyChange: (Boolean) -> Unit = {},
     onOverlayPresetChange: (OverlayPreset) -> Unit = {},
     onOverlayElementToggle: (OverlayElement, Boolean) -> Unit = { _, _ -> },
     onOverlayOpacityChange: (Int) -> Unit = {},
@@ -125,53 +141,56 @@ fun SettingsScreen(
     onSetQuickAccessCombo: () -> Unit = {},
     onClearQuickAccessCombo: () -> Unit = {},
     capturingCombo: Boolean = false,
+    /** Which category opens first (the Tune screen's RGB "Edit" opens Joystick RGB). */
+    initialCategory: com.kei.pulse.ui.v2.SettingsCategory = com.kei.pulse.ui.v2.SettingsCategory.GENERAL,
+    /** Scroll the Joystick RGB section into view on open (the Tune screen's RGB "Edit"). */
+    scrollToRgb: Boolean = false,
 ) {
     var showResetConfirmation by remember { mutableStateOf(false) }
+    val rgbAnchor = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+    LaunchedEffect(scrollToRgb) { if (scrollToRgb) runCatching { rgbAnchor.bringIntoView() } }
 
-    HudBackground(modifier = Modifier.fillMaxSize()) {
+    var category by androidx.compose.runtime.saveable.rememberSaveable(initialCategory) { mutableStateOf(initialCategory) }
+    // Narrow screens show the list and the detail as two pages; wide ones side by side (the 2.0 board).
+    var detailOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(initialCategory != com.kei.pulse.ui.v2.SettingsCategory.GENERAL) }
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    val wide = maxWidth >= 760.dp
+    val showPreview = maxWidth >= 1100.dp && category == com.kei.pulse.ui.v2.SettingsCategory.OVERLAY
+    androidx.activity.compose.BackHandler(enabled = !wide && detailOpen) { detailOpen = false }
+    Row(modifier = Modifier.fillMaxSize()) {
+    if (wide || !detailOpen) {
+        com.kei.pulse.ui.v2.SettingsCategoryList(
+            selected = category,
+            onSelect = { category = it; detailOpen = true },
+            modifier = if (wide) Modifier.width(272.dp) else Modifier.fillMaxWidth(),
+            showSelection = wide,
+        )
+    }
+    if (wide || detailOpen) {
+    // One scroll position per category: a shared one opened the next category part-way down, its title out of
+    // view (Odin 3, 2026-11-25).
+    val detailScroll = remember(category) { androidx.compose.foundation.ScrollState(0) }
+    Box(Modifier.weight(1f).fillMaxHeight()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .fadeBelow(detailScroll.hasMoreBelow())
+            .padScroll(detailScroll)
+            .verticalScroll(detailScroll)
             .navigationBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+            .padding(horizontal = 24.dp, vertical = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "Settings",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = "P.U.L.S.E.",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    text = "Performance Utility for Load and System Efficiency",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            TextButton(onClick = onBack) {
-                Text("Done")
-            }
-        }
+        com.kei.pulse.ui.v2.SettingsDetailHeader(category, onBack = if (wide) null else ({ detailOpen = false }))
 
-        SettingsSection(title = "PULSE") {
+        if (category == com.kei.pulse.ui.v2.SettingsCategory.GENERAL) SettingsSection(title = "PULSE") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
@@ -186,18 +205,162 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
-                Switch(
+                com.kei.pulse.ui.v2.PulseSwitch(
                     checked = settings.pulseEnabled,
                     onCheckedChange = onPulseEnabledChange,
                 )
             }
         }
 
-        SettingsSection(title = "Appearance") {
+        if (category == com.kei.pulse.ui.v2.SettingsCategory.APPEARANCE) SettingsSection(title = "Theme") {
             ThemeSelector(selected = settings.themeId, onSelect = onThemeChange)
         }
 
-        SettingsSection(title = "Quick Settings Tile") {
+        if (category == com.kei.pulse.ui.v2.SettingsCategory.GENERAL) SettingsSection(title = "Startup") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "Apply last profile on device boot",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "When enabled, the app will attempt to restore the last applied profile after boot.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                com.kei.pulse.ui.v2.PulseSwitch(
+                    checked = settings.applyLastProfileOnBoot,
+                    onCheckedChange = onApplyLastProfileOnBootChange,
+                )
+            }
+        }
+
+        if (category == com.kei.pulse.ui.v2.SettingsCategory.DIAGNOSTICS) SettingsSection(title = "Diagnostics") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "Detailed logging",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Record a durable performance log you can share for debugging. Off by " +
+                            "default; uses a little storage and battery while on.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                com.kei.pulse.ui.v2.PulseSwitch(
+                    checked = settings.detailedLoggingEnabled,
+                    onCheckedChange = onDetailedLoggingChange,
+                )
+            }
+
+            // The description above has always promised a log "you can share" — until now there was no way
+            // to share it without a PC and adb. Crash reports are captured whether or not the switch is on,
+            // so this has something to send even on a first, unreproduced bug.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "Share diagnostics",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Send the latest log and any crash reports. Crash reports are always saved, " +
+                            "even with detailed logging off.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                com.kei.pulse.ui.v2.PTextButton(onClick = onShareDiagnostics) {
+                    Text("Share")
+                }
+            }
+
+            // The self-diagnosis engine has always run on-device and reported only into a log file the user
+            // could not read. Showing the latest finding means a report can be "it says restore-miss" with
+            // no file transfer at all — the cheapest diagnostic channel that exists.
+            if (latestAnomaly != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Latest self-check finding",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = latestAnomaly,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        if (category == com.kei.pulse.ui.v2.SettingsCategory.GENERAL) SettingsSection(title = "Sleep") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "Apply a setup while asleep",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "When enabled, PULSE keeps a low-priority notification so it can apply this setup when the screen turns off and restore the previous limits when the device wakes.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                com.kei.pulse.ui.v2.PulseSwitch(
+                    checked = settings.sleepProfileEnabled,
+                    onCheckedChange = onSleepProfileEnabledChange,
+                    enabled = sleepProfileOptions.isNotEmpty(),
+                )
+            }
+            if (sleepProfileOptions.isEmpty()) {
+                Text(
+                    text = "No setups are available yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            } else {
+                SettingsControlGroup(label = "Setup while asleep") {
+                    SleepProfileSelector(
+                        profiles = sleepProfileOptions,
+                        selectedProfileId = settings.sleepProfileId,
+                        enabled = settings.sleepProfileEnabled,
+                        onChange = onSleepProfileChange,
+                    )
+                }
+            }
+        }
+
+        if (category == com.kei.pulse.ui.v2.SettingsCategory.GENERAL) SettingsSection(title = "Quick Settings tile") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -208,7 +371,7 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
-                TextButton(
+                com.kei.pulse.ui.v2.PTextButton(
                     onClick = onRequestAddQuickSettingsTile,
                     enabled = canRequestAddQuickSettingsTile && !isQuickSettingsTileAdded,
                 ) {
@@ -229,97 +392,27 @@ fun SettingsScreen(
             }
         }
 
-        SettingsSection(title = "Startup") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = "Apply last profile on device boot",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "When enabled, the app will attempt to restore the last applied profile after boot.",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-                Switch(
-                    checked = settings.applyLastProfileOnBoot,
-                    onCheckedChange = onApplyLastProfileOnBootChange,
-                )
-            }
-        }
-
-        SettingsSection(title = "Sleep") {
+        if (category == com.kei.pulse.ui.v2.SettingsCategory.PROFILES) SettingsSection(title = "Per-game profiles") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top,
             ) {
                 Column(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = "Apply sleep profile",
+                        text = "Use per-game profiles",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "When enabled, PULSE keeps a low-priority notification so it can apply this profile when the screen turns off and restore the previous limits when the device wakes.",
+                        text = "Applies a game's own profile when you open it, and puts your settings back when you leave. Needs the Usage access permission.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
-                Switch(
-                    checked = settings.sleepProfileEnabled,
-                    onCheckedChange = onSleepProfileEnabledChange,
-                    enabled = sleepProfileOptions.isNotEmpty(),
-                )
-            }
-            if (sleepProfileOptions.isEmpty()) {
-                Text(
-                    text = "No profiles are available yet.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            } else {
-                SettingsControlGroup(label = "Profile while asleep") {
-                    SleepProfileSelector(
-                        profiles = sleepProfileOptions,
-                        selectedProfileId = settings.sleepProfileId,
-                        enabled = settings.sleepProfileEnabled,
-                        onChange = onSleepProfileChange,
-                    )
-                }
-            }
-        }
-
-        SettingsSection(title = "Per-app profiles") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top,
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = "Switch profiles per app",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "Applies an app's bound profile and extras when it launches, and restores the previous state when it exits. Needs the Usage access permission.",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-                Switch(
+                com.kei.pulse.ui.v2.PulseSwitch(
                     checked = perAppEnabled,
                     onCheckedChange = onPerAppEnabledChange,
                 )
@@ -331,15 +424,15 @@ fun SettingsScreen(
             ) {
                 Text(
                     text = if (perAppConfiguredCount == 1) {
-                        "1 app configured"
+                        "1 game set up"
                     } else {
-                        "$perAppConfiguredCount apps configured"
+                        "$perAppConfiguredCount games set up"
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                TextButton(onClick = onOpenPerApps) {
-                    Text("Configure apps")
+                com.kei.pulse.ui.v2.PTextButton(onClick = onOpenPerApps) {
+                    Text("Set up games")
                 }
             }
             Row(
@@ -348,34 +441,34 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = "Switch notifications",
+                        text = "Game banner",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Show a toast and status notification when a per-app profile applies or restores.",
+                        text = "Show a short banner when a game with its own profile starts, and when you leave it.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
-                Switch(
+                com.kei.pulse.ui.v2.PulseSwitch(
                     checked = perAppSwitchNotices,
                     onCheckedChange = onPerAppSwitchNoticesChange,
                 )
             }
         }
 
-        SettingsSection(title = "On-screen overlay") {
+        if (category == com.kei.pulse.ui.v2.SettingsCategory.OVERLAY) SettingsSection(title = "On-screen overlay") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top,
             ) {
                 Column(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
@@ -384,22 +477,102 @@ fun SettingsScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Floats live FPS, clocks, temps, power and battery time-left over apps you've configured in Per-app profiles. Needs the \"Display over other apps\" permission. While unlocked, drag to reposition and tap LAYOUT to switch density; the notification's \"Move overlay\" action toggles the lock during play.",
+                        text = "Floats live FPS, clocks, temps, power and battery time left over your games and apps. Needs the \"Display over other apps\" permission. While unlocked, drag to reposition and tap LAYOUT to switch the layout; the notification's \"Move overlay\" action toggles the lock during play.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
-                Switch(
+                com.kei.pulse.ui.v2.PulseSwitch(
                     checked = overlayEnabled,
                     onCheckedChange = onOverlayEnabledChange,
                 )
             }
+            if (overlayEnabled) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "Only over apps with a profile",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Hide the overlay over apps that have no profile of their own, such as a browser. " +
+                                "Off shows it over every app.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                    com.kei.pulse.ui.v2.PulseSwitch(
+                        checked = settings.overlayProfiledAppsOnly,
+                        onCheckedChange = onOverlayProfiledOnlyChange,
+                    )
+                }
+            }
+            SettingsControlGroup(label = "Layout") {
+                com.kei.pulse.ui.v2.OverlayLayoutCards(selected = overlayPreset, onSelect = onOverlayPresetChange)
+            }
+            // Detailed and Full can be shrunk (each keeps its own size); the docked Compact bar has none.
+            if (com.kei.pulse.model.OverlayScale.appliesTo(overlayPreset)) {
+                SettingsControlGroup(label = "${overlayPreset.label} size · $overlayScalePercent%") {
+                    Slider(
+                        modifier = Modifier.pulseFocusRing(RoundedCornerShape(50)),
+                        value = overlayScalePercent.toFloat(),
+                        onValueChange = { onOverlayScaleChange(it.roundToInt()) },
+                        valueRange = com.kei.pulse.model.OverlayScale.MIN.toFloat()..com.kei.pulse.model.OverlayScale.MAX.toFloat(),
+                        steps = (com.kei.pulse.model.OverlayScale.MAX - com.kei.pulse.model.OverlayScale.MIN) / com.kei.pulse.model.OverlayScale.STEP - 1,
+                    )
+                }
+            }
+            SettingsControlGroup(label = "Opacity · $overlayOpacity%") {
+                Slider(
+                    modifier = Modifier.pulseFocusRing(RoundedCornerShape(50)),
+                    value = overlayOpacity.toFloat(),
+                    onValueChange = { onOverlayOpacityChange(it.roundToInt()) },
+                    valueRange = 40f..100f,
+                )
+            }
+            // The preview sits beside the page on a wide screen; on a handheld it goes here, under the controls
+            // it shows (at 1100 dp it never appeared on the Odin 3 or Portal).
+            if (!showPreview) {
+                com.kei.pulse.ui.v2.OverlayPreviewPane(
+                    preset = overlayPreset,
+                    elements = overlayElements,
+                    opacityPercent = overlayOpacity,
+                    scalePercent = overlayScalePercent,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            SettingsControlGroup(label = "Shown items") {
+                Text(
+                    text = "Tap to add or remove. Grouped by what they measure. Compact shows FPS, load, temps, power and " +
+                        "time left; core bars and the chip name need Full.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OverlayItemGroups.forEach { group ->
+                    OverlayItemGroup(
+                        title = group.title,
+                        items = group.items,
+                        selected = overlayElements,
+                        onToggle = onOverlayElementToggle,
+                    )
+                }
+            }
+        }
+
+        if (category == com.kei.pulse.ui.v2.SettingsCategory.OVERLAY) SettingsSection(title = "Quick Access bar") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top,
             ) {
                 Column(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
@@ -413,7 +586,7 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
-                Switch(
+                com.kei.pulse.ui.v2.PulseSwitch(
                     checked = settings.quickAccessEnabled,
                     onCheckedChange = onQuickAccessChange,
                 )
@@ -425,7 +598,7 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.Top,
                 ) {
                     Column(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
@@ -438,7 +611,7 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Switch(
+                    com.kei.pulse.ui.v2.PulseSwitch(
                         checked = settings.quickAccessShowHandle,
                         onCheckedChange = onQuickAccessShowHandleChange,
                     )
@@ -460,58 +633,29 @@ fun SettingsScreen(
                                 modifier = Modifier.align(Alignment.CenterVertically),
                             )
                         } else {
-                            TextButton(onClick = onSetQuickAccessCombo) { Text("Set shortcut") }
-                            TextButton(onClick = onClearQuickAccessCombo) { Text("Clear") }
+                            com.kei.pulse.ui.v2.PTextButton(onClick = onSetQuickAccessCombo) { Text("Set shortcut") }
+                            com.kei.pulse.ui.v2.PTextButton(onClick = onClearQuickAccessCombo) { Text("Clear") }
                         }
                     }
                 }
             }
-            SettingsControlGroup(label = "Layout · density + quick-fill") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OverlayPreset.entries.forEach { preset ->
-                        FilterChip(
-                            selected = overlayPreset == preset,
-                            onClick = { onOverlayPresetChange(preset) },
-                            label = { Text(preset.label) },
-                        )
-                    }
-                }
-            }
-            SettingsControlGroup(label = "Shown items") {
-                Text(
-                    text = "Tap to add or remove. Grouped by what it measures; a few items only render in the " +
-                        "Detailed/Full layouts (core bars, chip name, FPS trend).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OverlayItemGroups.forEach { group ->
-                    OverlayItemGroup(
-                        title = group.title,
-                        items = group.items,
-                        selected = overlayElements,
-                        onToggle = onOverlayElementToggle,
-                    )
-                }
-            }
-            SettingsControlGroup(label = "Opacity · $overlayOpacity%") {
-                Slider(
-                    value = overlayOpacity.toFloat(),
-                    onValueChange = { onOverlayOpacityChange(it.roundToInt()) },
-                    valueRange = 40f..100f,
-                )
-            }
         }
 
-        SettingsSection(title = "Joystick RGB") {
+        if (category == com.kei.pulse.ui.v2.SettingsCategory.APPEARANCE && com.kei.pulse.model.DeviceLights.supported) SettingsSection(title = "Joystick RGB", modifier = Modifier.bringIntoViewRequester(rgbAnchor)) {
             Text(
                 text = "Color the controller's joystick LEDs. Battery and Heat glow with device status; " +
-                    "Manual sets your own color per stick. Turn the lights on in your system settings to see them.",
+                    (if (com.kei.pulse.model.DeviceLights.ayaneo) {
+                        "Manual sets one color for both sticks (AYANEO lights both sticks in the same color). "
+                    } else {
+                        "Manual sets your own color per stick. "
+                    }) +
+                    "Picking a mode turns the lights on; Off puts them back as they were.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 RgbMode.entries.forEach { mode ->
-                    FilterChip(
+                    com.kei.pulse.ui.v2.PulseFilterChip(
                         selected = settings.rgbMode == mode,
                         onClick = { onRgbModeChange(mode) },
                         label = { Text(mode.label) },
@@ -527,23 +671,23 @@ fun SettingsScreen(
             }
         }
 
-        SettingsSection(title = "Profiles") {
+        if (category == com.kei.pulse.ui.v2.SettingsCategory.PROFILES) SettingsSection(title = "Saved setups") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top,
             ) {
                 Column(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = "Share profiles",
+                        text = "Share setups",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Export profiles to JSON or import a shared profile file.",
+                        text = "Export your saved setups to a file, or import a shared one.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
@@ -551,10 +695,10 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = onImportProfiles) {
+                    com.kei.pulse.ui.v2.PTextButton(onClick = onImportProfiles) {
                         Text("Import")
                     }
-                    TextButton(onClick = onExportProfiles) {
+                    com.kei.pulse.ui.v2.PTextButton(onClick = onExportProfiles) {
                         Text("Export")
                     }
                 }
@@ -566,25 +710,25 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.Top,
             ) {
                 Column(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = "Reset profiles to default",
+                        text = "Delete all saved setups",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Bundled profiles are restored and custom profiles are removed.",
+                        text = "Removes every setup you've saved. Stock stays.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
-                TextButton(onClick = { showResetConfirmation = true }) {
-                    Text("Reset")
+                com.kei.pulse.ui.v2.PTextButton(onClick = { showResetConfirmation = true }) {
+                    Text("Delete all")
                 }
             }
         }
-        SettingsSection(title = "About") {
+        if (category == com.kei.pulse.ui.v2.SettingsCategory.DIAGNOSTICS) SettingsSection(title = "About") {
             Text(
                 text = "P.U.L.S.E.",
                 style = MaterialTheme.typography.titleMedium,
@@ -597,33 +741,80 @@ fun SettingsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                text = "No-root CPU + GPU control for AYN Odin 3, AYN Thor and Retroid Pocket 6.",
+                text = "No-root performance tuning for AYN, Retroid and AYANEO handhelds.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = "Tested on",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+            com.kei.pulse.model.TestedDevices.byMaker.forEach { (maker, devices) ->
+                Row {
+                    Text(
+                        text = maker,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.width(72.dp),
+                    )
+                    Text(
+                        text = devices.joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            // Without this, neither the user nor a maintainer could tell which build a report came from.
+            Text(
+                text = "Version ${com.kei.pulse.BuildConfig.VERSION_NAME} " +
+                    "(build ${com.kei.pulse.BuildConfig.VERSION_CODE})",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
+    ScrollMoreHint(
+        more = detailScroll.hasMoreBelow(),
+    )
+    }
+    }
+    if (showPreview) {
+        com.kei.pulse.ui.v2.OverlayPreviewPane(
+            preset = overlayPreset,
+            elements = overlayElements,
+            opacityPercent = overlayOpacity,
+            scalePercent = overlayScalePercent,
+            modifier = Modifier
+                .width(340.dp)
+                .padding(top = 22.dp, end = 20.dp),
+        )
+    }
     }
     }
 
     if (showResetConfirmation) {
         AlertDialog(
             onDismissRequest = { showResetConfirmation = false },
-            title = { Text("Reset profiles?") },
+            title = { Text("Delete all saved setups?") },
             text = {
-                Text("This removes custom profiles and restores the bundled defaults.")
+                Text("Every setup you've saved is deleted for good. Export them first if you want to keep them.")
             },
             confirmButton = {
-                TextButton(
+                com.kei.pulse.ui.v2.PTextButton(
                     onClick = {
                         showResetConfirmation = false
                         onResetProfiles()
                     },
                 ) {
-                    Text("Reset")
+                    Text("Delete all")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showResetConfirmation = false }) {
+                com.kei.pulse.ui.v2.PTextButton(onClick = { showResetConfirmation = false }) {
                     Text("Cancel")
                 }
             },
@@ -647,12 +838,13 @@ private fun SleepProfileSelector(
         onExpandedChange = { if (enabled) expanded = !expanded },
     ) {
         OutlinedTextField(
-            value = selectedProfile?.name ?: "Select profile",
+            value = selectedProfile?.name ?: "Select a setup",
             onValueChange = {},
             readOnly = true,
             enabled = enabled,
             modifier = Modifier
                 .menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = enabled)
+                .padThrough { if (enabled) expanded = !expanded }
                 .fillMaxWidth(),
             trailingIcon = {
                 ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded)
@@ -782,13 +974,13 @@ private fun TileBehaviorSelector(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TileBehaviorOption(
-            title = "Quick settings dialog",
+            title = "Mode panel",
             selected = selected == TileInteractionBehavior.SHOW_DIALOG,
             onClick = { onChange(TileInteractionBehavior.SHOW_DIALOG) },
             modifier = Modifier.weight(1f),
         )
         TileBehaviorOption(
-            title = "Cycle profiles",
+            title = "Next mode",
             selected = selected == TileInteractionBehavior.CYCLE_PROFILES,
             onClick = { onChange(TileInteractionBehavior.CYCLE_PROFILES) },
             modifier = Modifier.weight(1f),
@@ -837,7 +1029,9 @@ private fun ManualRgbControls(
     onTargetChange: (RgbStick) -> Unit,
     onStickChange: (RgbStick, Int, Float) -> Unit,
 ) {
-    val target = settings.rgbManualTarget
+    // One-color devices (AYANEO) edit both sticks at once: no stick choice there.
+    val perStick = com.kei.pulse.model.DeviceLights.perStickHere
+    val target = com.kei.pulse.model.DeviceLights.manualTarget(settings.rgbManualTarget, perStick)
     // The edited stick's stored color (at full value) + brightness. "Both" edits from the Left values.
     val storedColor = if (target == RgbStick.RIGHT) settings.rgbManualRightColor else settings.rgbManualLeftColor
     val storedBright = if (target == RgbStick.RIGHT) settings.rgbManualRightBrightness else settings.rgbManualLeftBrightness
@@ -857,13 +1051,13 @@ private fun ManualRgbControls(
         // Left — stick target + L/R swatches
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
-                text = "Stick",
+                text = if (perStick) "Stick" else "Both sticks",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (perStick) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 RgbStick.entries.forEach { stick ->
-                    FilterChip(
+                    com.kei.pulse.ui.v2.PulseFilterChip(
                         selected = target == stick,
                         onClick = { onTargetChange(stick) },
                         label = { Text(stick.label) },
@@ -871,8 +1065,12 @@ private fun ManualRgbControls(
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ManualStickSwatch("L", settings.rgbManualLeftColor, settings.rgbManualLeftBrightness)
-                ManualStickSwatch("R", settings.rgbManualRightColor, settings.rgbManualRightBrightness)
+                val (shownLeft, shownRight) = com.kei.pulse.model.DeviceLights.shownColors(
+                    settings.rgbManualLeftColor, settings.rgbManualRightColor, perStick,
+                )
+                val shownRightBright = if (perStick) settings.rgbManualRightBrightness else settings.rgbManualLeftBrightness
+                ManualStickSwatch("L", shownLeft, settings.rgbManualLeftBrightness)
+                ManualStickSwatch("R", shownRight, shownRightBright)
             }
         }
         // Right — the wordmark picker, fixed width, flush to the right edge
@@ -1056,11 +1254,7 @@ private fun SettingsControlGroup(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-        )
+        com.kei.pulse.ui.v2.SectionTitle(label)
         content()
     }
 }
@@ -1130,7 +1324,7 @@ private fun OverlayItemGroup(
         ) {
             items.forEach { (element, label) ->
                 val isOn = element in selected
-                FilterChip(
+                com.kei.pulse.ui.v2.PulseFilterChip(
                     selected = isOn,
                     onClick = { onToggle(element, !isOn) },
                     label = { Text(label) },
@@ -1148,30 +1342,13 @@ private fun OverlayItemGroup(
 @Composable
 private fun SettingsSection(
     title: String,
+    modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.medium),
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
-        ),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = title.uppercase(),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            content()
-        }
+    // Each page holds several sections, so each card names itself under the page header.
+    com.kei.pulse.ui.v2.PCard(modifier = modifier, spacing = 14.dp) {
+        com.kei.pulse.ui.v2.SectionTitle(title)
+        content()
     }
 }
 
@@ -1180,30 +1357,5 @@ private fun ThemeSelector(
     selected: PulseThemeId,
     onSelect: (PulseThemeId) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        PulseThemeId.entries.forEach { theme ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onSelect(theme) }
-                    .padding(vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(selected = selected == theme, onClick = { onSelect(theme) })
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = theme.label,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = theme.tagline,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-    }
+    com.kei.pulse.ui.v2.ThemeCards(selected = selected, onSelect = onSelect)
 }

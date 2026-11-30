@@ -9,32 +9,36 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Air
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ChevronLeft
-import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lightbulb
-import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.MonitorHeart
+import androidx.compose.material.icons.rounded.WebAsset
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -50,25 +54,40 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.kei.pulse.data.FanController
 import com.kei.pulse.model.AppSettings
 import com.kei.pulse.model.AutoTdpBias
 import com.kei.pulse.model.OverlayPreset
+import com.kei.pulse.model.OverlayScale
 import com.kei.pulse.model.PerAppConfig
 import com.kei.pulse.model.PowerTier
 import com.kei.pulse.model.RgbMode
-import kotlinx.coroutines.flow.SharedFlow
+import com.kei.pulse.ui.theme.LocalPulseStyle
+import com.kei.pulse.ui.v2.AppMark
+import com.kei.pulse.ui.v2.FitText
+import com.kei.pulse.ui.v2.GhostButton
+import com.kei.pulse.ui.v2.ScrollMoreHint
+import com.kei.pulse.ui.v2.bodyStyle
+import com.kei.pulse.ui.v2.hasMoreBelow
+import com.kei.pulse.ui.v2.labelStyle
+import com.kei.pulse.ui.v2.metaStyle
+import com.kei.pulse.ui.v2.numStyle
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
-private val FPS_OPTIONS = listOf(30, 60, 120)
 private const val FLASH_MS = 1800L // how long an applied-feedback confirmation stays in the footer
 
 /**
@@ -81,7 +100,17 @@ private class NavItem(
     val onActivate: () -> Unit = {},
     val onLeft: () -> Unit = {},
     val onRight: () -> Unit = {},
+    /** True for the row holding the tab's current choice (the active mode): the cursor starts there. */
+    val holdsSelection: Boolean = false,
 )
+
+/**
+ * What the bar remembers between openings (the panel leaves composition when it closes): the last tab. Process
+ * lifetime is enough — it is a convenience, not a setting.
+ */
+internal object QuickAccessMemory {
+    var lastTab: Int = 0
+}
 
 /** Root of the Quick Access overlay content — a collapsed handle, or the expanded right-docked panel. */
 @Composable
@@ -92,6 +121,10 @@ fun QuickAccessContent(
     expandedFlow: StateFlow<Boolean>,
     showHandleFlow: StateFlow<Boolean>,
     navIntents: SharedFlow<QuickAccessNavIntent>,
+    // This DEVICE's AutoTDP fps-target options (PerAppConfig.fpsTargetsFor) — the "Frame target" chips
+    // must match the main UI exactly (Thor: 60 only; the old hardcoded list showed the Odin's 30 on
+    // every device).
+    fpsOptions: List<Int>,
     onExpand: () -> Unit,
     onClose: () -> Unit,
     onAction: (QuickAccessAction) -> Unit,
@@ -105,20 +138,23 @@ fun QuickAccessContent(
     val stats by statsFlow.collectAsState()
     val settings by settingsFlow.collectAsState()
     val perApp by perAppFlow.collectAsState()
-    QuickAccessPanel(stats, settings, perApp, navIntents, onClose, onAction)
+    QuickAccessPanel(stats, settings, perApp, navIntents, fpsOptions, onClose, onAction)
 }
 
 @Composable
 private fun QuickAccessHandle(onExpand: () -> Unit) {
-    val cs = MaterialTheme.colorScheme
+    val st = LocalPulseStyle.current
     Box(
         modifier = Modifier
             .size(width = 22.dp, height = 66.dp)
-            .background(cs.primary.copy(alpha = 0.92f), RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp))
+            .background(
+                Brush.verticalGradient(listOf(st.accentBright, st.accent)),
+                RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp),
+            )
             .clickable { onExpand() },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(Icons.Rounded.ChevronLeft, contentDescription = "Open Quick Access bar", tint = cs.onPrimary, modifier = Modifier.size(18.dp))
+        Icon(Icons.Rounded.ChevronLeft, contentDescription = "Open Quick Access bar", tint = st.screenBottom, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -128,12 +164,14 @@ private fun QuickAccessPanel(
     settings: AppSettings,
     perApp: PerAppConfig?,
     navIntents: SharedFlow<QuickAccessNavIntent>,
+    fpsOptions: List<Int>,
     onClose: () -> Unit,
     onAction: (QuickAccessAction) -> Unit,
 ) {
     val accent = MaterialTheme.colorScheme.primary
-    val tabs = QuickAccessTab.entries
-    var tabIndex by remember { mutableIntStateOf(0) }
+    // No Lighting tab where PULSE cannot drive the joystick lights (AYANEO — see DeviceLights).
+    val tabs = QuickAccessTab.entries.filter { it != QuickAccessTab.RGB || com.kei.pulse.model.DeviceLights.supported }
+    var tabIndex by remember { mutableIntStateOf(QuickAccessMemory.lastTab.coerceIn(0, tabs.size - 1)) }
     var cursor by remember { mutableIntStateOf(0) }
     // Optimistic local values for the System sliders (brightness/volume) so ←/→/tap step instantly instead of
     // waiting a poll for the telemetry readback; re-synced from telemetry while not being touched. Keyed by id.
@@ -149,7 +187,10 @@ private fun QuickAccessPanel(
     // tab change.
     var pendingScope by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(settings.quickAccessPerGameScope) { pendingScope = null }
-    LaunchedEffect(tabIndex) { pendingScope = null }
+    LaunchedEffect(tabIndex) {
+        pendingScope = null
+        QuickAccessMemory.lastTab = tabIndex
+    }
     val tab = tabs[tabIndex]
     // Every applied control flashes its confirmation in the footer (browsing==editing made a silent apply a
     // real incident; the flash makes each one visible). Sliders + scope flash their own way (null label).
@@ -161,7 +202,7 @@ private fun QuickAccessPanel(
     // selections + visibility (e.g. AutoTDP sub-controls) are always current.
     val items: List<NavItem> = when (tab) {
         QuickAccessTab.PERFORMANCE ->
-            performanceItems(stats, settings, perApp, sliderLocal, pendingScope, { pendingScope = it }, showFlash, dispatch)
+            performanceItems(stats, settings, perApp, fpsOptions, sliderLocal, pendingScope, { pendingScope = it }, showFlash, dispatch)
         QuickAccessTab.FAN -> fanItems(settings, dispatch)
         QuickAccessTab.RGB -> lightingItems(settings, dispatch)
         QuickAccessTab.OVERLAY -> overlayItems(settings, dispatch)
@@ -172,6 +213,12 @@ private fun QuickAccessPanel(
     val curItems by rememberUpdatedState(items)
     val curTabIndex by rememberUpdatedState(tabIndex)
     LaunchedEffect(items.size) { cursor = QuickAccessNav.clampItem(cursor, items.size) }
+    // Opening the bar (or switching tab) puts the focus on the row holding the current choice — the active mode
+    // on Performance — so the highlight is visible at once and A/←/→ act on what you see.
+    LaunchedEffect(tabIndex) {
+        val sel = curItems.indexOfFirst { it.holdsSelection }
+        cursor = QuickAccessNav.clampItem(if (sel >= 0) sel else 0, curItems.size)
+    }
     // Reconcile the optimistic System-slider values: once telemetry reports the value the device actually
     // reached, drop the local override so the slider re-syncs to the live system value (e.g. an external
     // brightness/volume change is then reflected) instead of sticking to a stale optimistic value forever.
@@ -179,6 +226,16 @@ private fun QuickAccessPanel(
         if (sliderLocal["bri"] == stats.brightnessPercent) sliderLocal.remove("bri")
         if (sliderLocal["vol"] == stats.volumePercent) sliderLocal.remove("vol")
         if (sliderLocal["gpucap"] == stats.gpuCapKhz) sliderLocal.remove("gpucap")
+    }
+    // ...and if the device NEVER reaches the optimistic value (the apply failed or was skipped), drop it after a
+    // few seconds so the row falls back to the real readback instead of showing a value that was never applied.
+    // Keyed on the VALUES, so every new step restarts the wait (a long drag is never cut off mid-way).
+    val optimistic = sliderLocal.toMap()
+    LaunchedEffect(optimistic) {
+        if (optimistic.isNotEmpty()) {
+            kotlinx.coroutines.delay(OPTIMISTIC_HOLD_MS)
+            optimistic.forEach { (key, value) -> if (sliderLocal[key] == value) sliderLocal.remove(key) }
+        }
     }
     LaunchedEffect(Unit) {
         navIntents.collect { intent ->
@@ -204,6 +261,10 @@ private fun QuickAccessPanel(
         label = "qaEnter",
     )
 
+    val st = LocalPulseStyle.current
+    BoxWithConstraints(Modifier.fillMaxHeight().fillMaxWidth()) {
+    val compact = maxWidth < QA_COMPACT_WIDTH
+    CompositionLocalProvider(LocalQaCompact provides compact) {
     Column(
         modifier = Modifier
             .fillMaxHeight()
@@ -212,55 +273,267 @@ private fun QuickAccessPanel(
                 alpha = enter
                 translationX = (1f - enter) * 36.dp.toPx()
             }
-            .background(QaColors.Surface)
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        lerp(st.screenTop, Color.Black, 0.35f).copy(alpha = 0.96f),
+                        lerp(st.screenBottom, Color.Black, 0.3f).copy(alpha = 0.97f),
+                    ),
+                ),
+            )
             .drawBehind {
-                val w = 2.dp.toPx() // accent edge facing the game
-                drawRect(color = accent.copy(alpha = 0.55f), topLeft = Offset(0f, 0f), size = Size(w, size.height))
+                // The lit edge facing the game: a 2 dp accent line with a soft inner glow.
+                drawRect(
+                    Brush.horizontalGradient(listOf(accent.copy(alpha = 0.22f), Color.Transparent), endX = 14.dp.toPx()),
+                    size = Size(14.dp.toPx(), size.height),
+                )
+                drawRect(color = accent.copy(alpha = 0.85f), topLeft = Offset(0f, 0f), size = Size(2.dp.toPx(), size.height))
             },
     ) {
-        Row(modifier = Modifier.fillMaxWidth().weight(1f)) {
-            Column(
-                modifier = Modifier.fillMaxHeight().width(46.dp).background(QaColors.RailFill).padding(vertical = 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+        // Header: mark, title, the live readouts. Compact: the readouts sit under the title (the selected tab
+        // names the page), because beside it they left the title three letters ("QUIC").
+        val titleStyle = numStyle(17.sp, st.ink).copy(fontFamily = st.title, fontWeight = FontWeight.Bold, letterSpacing = 0.06.em)
+        val readouts: @Composable () -> Unit = {
+            StatChip(stats.fps?.fps?.takeIf { it > 0f }?.roundToInt()?.toString() ?: "—", "fps")
+            stats.powerDrawW?.let { StatChip(String.format(java.util.Locale.US, "%.1f", it), "W") }
+            // "°C", not a bare "°" (which reads as Fahrenheit), as a small unit like "fps" and "W".
+            stats.telemetry.cpuTempC?.let { StatChip("$it", "°C", meterTempColor(it)) }
+        }
+        if (compact) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                RailIcon(Icons.Rounded.Bolt, tab == QuickAccessTab.PERFORMANCE) { tabIndex = 0; cursor = 0 }
-                RailIcon(Icons.Rounded.Air, tab == QuickAccessTab.FAN) { tabIndex = 1; cursor = 0 }
-                RailIcon(Icons.Rounded.Lightbulb, tab == QuickAccessTab.RGB) { tabIndex = 2; cursor = 0 }
-                RailIcon(Icons.Rounded.Dashboard, tab == QuickAccessTab.OVERLAY) { tabIndex = 3; cursor = 0 }
-                RailIcon(Icons.Rounded.Tune, tab == QuickAccessTab.SYSTEM) { tabIndex = 4; cursor = 0 }
-            }
-            Column(
-                modifier = Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("PULSE", color = accent, fontWeight = FontWeight.Bold, letterSpacing = 2.sp, fontSize = 13.sp)
-                    Spacer(Modifier.weight(1f))
-                    stats.telemetry.batteryPercent?.let { Text("$it%", color = QaColors.Muted, fontSize = 12.sp) }
+                AppMark(size = 36.dp)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    FitText("QUICK ACCESS", titleStyle)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { readouts() }
                 }
-                Text(tabTitle(tab), color = QaColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                TelemetryStrip(stats)
-                Box(Modifier.fillMaxWidth().height(1.dp).background(QaColors.Outline))
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 14.dp, top = 14.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                AppMark(size = 40.dp)
+                Column(Modifier.weight(1f)) {
+                    FitText("QUICK ACCESS", titleStyle)
+                    Text(tabTitle(tab), style = metaStyle(12.sp), maxLines = 1)
+                }
+                readouts()
+            }
+        }
+        // Tabs (L1 / R1 switch them on the controller).
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            KeyHint("L1")
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(st.controlShape)
+                    .background(st.well.copy(alpha = 0.6f))
+                    .border(1.dp, st.hairline, st.controlShape)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                tabs.forEachIndexed { i, t ->
+                    val selectedTab = tab == t
+                    // Compact: icons only, and the selected tab widens to carry its name (there is no room for
+                    // five names side by side — "Overlay" was cut to "Overla").
+                    val weight by animateFloatAsState(
+                        targetValue = if (compact && selectedTab) SELECTED_TAB_WEIGHT else 1f,
+                        animationSpec = tween(if (reduce) 0 else 180, easing = FastOutSlowInEasing),
+                        label = "qaTabWeight",
+                    )
+                    TabButton(
+                        icon = tabIcon(t),
+                        label = if (compact) tabTitle(t) else tabShort(t),
+                        selected = selectedTab,
+                        showLabel = !compact || selectedTab,
+                        modifier = Modifier.weight(weight),
+                    ) { tabIndex = i; cursor = 0 }
+                }
+            }
+            KeyHint("R1")
+        }
+        val listScroll = rememberScrollState()
+        // The first and last rows scroll the list all the way (bringing a row "into view" can stop a few pixels
+        // short, leaving the list neither at the top nor at the bottom).
+        LaunchedEffect(cursor, items.size) {
+            when (cursor) {
+                0 -> listScroll.animateScrollTo(0)
+                items.lastIndex -> listScroll.animateScrollTo(listScroll.maxValue)
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(listScroll)
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 items.forEachIndexed { i, item -> item.render(i == cursor) }
             }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth().background(QaColors.RailFill).padding(horizontal = 14.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // The footer doubles as the applied-feedback line: a commit flashes its confirmation here briefly.
-            Text(
-                flash ?: "↑↓ move · ←→ adjust · A select · B close",
-                color = if (flash != null) accent else QaColors.Muted,
-                fontSize = 10.sp,
-                letterSpacing = 0.4.sp,
-                fontWeight = if (flash != null) FontWeight.SemiBold else FontWeight.Normal,
-                modifier = Modifier.weight(1f),
+            // "More below": fades the last rows into the panel, the chevron sits right above the Close button.
+            ScrollMoreHint(
+                // nothing more once the focus is on the last row, or the list is at its end
+                more = cursor < items.lastIndex && listScroll.hasMoreBelow(),
+                // inset past the panel's lit left edge, so the fade never cuts the accent line
+                modifier = Modifier.padding(start = 3.dp),
+                fadeColor = lerp(st.screenBottom, Color.Black, 0.3f).copy(alpha = 0.97f),
+                chevronAlignment = Alignment.BottomEnd,
+                chevronPadding = PaddingValues(end = 42.dp, bottom = 2.dp),
+                badge = false,
             )
-            TextButton(onClick = onClose) { Text("Close") }
+        }
+        // Footer: the applied-feedback line, then the controller legend + Close (touch).
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val flashing = flash
+            if (flashing != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(st.controlShape)
+                        .background(st.good.copy(alpha = 0.10f))
+                        .border(1.dp, st.good.copy(alpha = 0.4f), st.controlShape)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(st.good))
+                    Text(flashing, style = bodyStyle(13.sp, st.ink, FontWeight.Medium), maxLines = 1)
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                ButtonHint("A", st.good, "Select")
+                ButtonHint("B", st.hot, "Close")
+                // Compact: no room for the D-pad legend; the focus ring shows what ↑/↓ and ←/→ move.
+                if (compact) {
+                    Spacer(Modifier.weight(1f))
+                } else {
+                    Text("↕ Move   ↔ Adjust", style = metaStyle(12.sp), maxLines = 1, modifier = Modifier.weight(1f))
+                }
+                GhostButton("Close", onClose)
+            }
         }
     }
+    }
+    }
+}
+
+/** How much wider the selected tab is than the others in the compact bar (room for its name). */
+private const val SELECTED_TAB_WEIGHT = 2.5f
+
+@Composable
+private fun StatChip(value: String, unit: String?, color: Color = LocalPulseStyle.current.ink) {
+    val st = LocalPulseStyle.current
+    Row(
+        modifier = Modifier
+            .clip(st.chipShape.let { androidx.compose.foundation.shape.RoundedCornerShape(6.dp) })
+            .background(st.well.copy(alpha = 0.7f))
+            .border(1.dp, st.hairline, androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        Text(value, style = numStyle(14.sp, color).copy(fontWeight = FontWeight.SemiBold))
+        unit?.let {
+            Spacer(Modifier.width(3.dp))
+            Text(it, style = metaStyle(10.5.sp), modifier = Modifier.padding(bottom = 1.dp))
+        }
+    }
+}
+
+@Composable
+private fun KeyHint(key: String) {
+    val st = LocalPulseStyle.current
+    Text(
+        key,
+        style = labelStyle(10.sp, st.inkDim, 0.04f),
+        modifier = Modifier
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(5.dp))
+            .background(st.well.copy(alpha = 0.8f))
+            .border(1.dp, st.hairline, androidx.compose.foundation.shape.RoundedCornerShape(5.dp))
+            .padding(horizontal = 7.dp, vertical = 5.dp),
+    )
+}
+
+@Composable
+private fun ButtonHint(key: String, color: Color, label: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(
+            Modifier
+                .size(20.dp)
+                .clip(CircleShape)
+                .background(color.copy(alpha = 0.18f))
+                .border(1.dp, color.copy(alpha = 0.7f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(key, style = bodyStyle(10.5.sp, color, FontWeight.Bold))
+        }
+        Text(label, style = metaStyle(12.sp, LocalPulseStyle.current.ink))
+    }
+}
+
+@Composable
+private fun TabButton(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    showLabel: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    val st = LocalPulseStyle.current
+    Column(
+        modifier = modifier
+            .clip(st.controlShape)
+            .then(
+                if (selected) {
+                    Modifier
+                        .background(Brush.verticalGradient(listOf(st.accent.copy(alpha = 0.22f), st.accent.copy(alpha = 0.06f))))
+                        .border(1.dp, st.accent.copy(alpha = 0.6f), st.controlShape)
+                } else {
+                    Modifier
+                },
+            )
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = label }
+            // A fixed height, so an icon-only tab lines up with the one that also shows its name.
+            .height(48.dp)
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+    ) {
+        Icon(icon, contentDescription = null, tint = if (selected) st.accent else st.inkDim, modifier = Modifier.size(16.dp))
+        if (showLabel) {
+            FitText(label, bodyStyle(11.sp, if (selected) st.accentBright else st.inkDim, FontWeight.SemiBold))
+        }
+    }
+}
+
+private fun tabIcon(tab: QuickAccessTab): ImageVector = when (tab) {
+    QuickAccessTab.PERFORMANCE -> Icons.Rounded.MonitorHeart
+    QuickAccessTab.FAN -> Icons.Rounded.Air
+    QuickAccessTab.RGB -> Icons.Rounded.Lightbulb
+    QuickAccessTab.OVERLAY -> Icons.Rounded.WebAsset
+    QuickAccessTab.SYSTEM -> Icons.Rounded.LightMode
+}
+
+private fun tabShort(tab: QuickAccessTab): String = when (tab) {
+    QuickAccessTab.PERFORMANCE -> "Perf"
+    QuickAccessTab.FAN -> "Fan"
+    QuickAccessTab.RGB -> "RGB"
+    QuickAccessTab.OVERLAY -> "Overlay"
+    QuickAccessTab.SYSTEM -> "System"
 }
 
 // ---- Per-tab control lists (pure builders; each NavItem carries its render + controller actions) ----
@@ -269,6 +542,7 @@ private fun performanceItems(
     stats: OverlayStats,
     settings: AppSettings,
     perApp: PerAppConfig?,
+    fpsOptions: List<Int>,
     sliderLocal: MutableMap<String, Int>,
     pendingScope: Int?,
     onPendingScope: (Int?) -> Unit,
@@ -282,7 +556,8 @@ private fun performanceItems(
     val perGame = settings.quickAccessPerGameScope
     val autoOn = if (perGame) QuickAccessPerApp.effectiveAutoTdpOn(perApp, settings.autoTdpDefaultEnabled)
     else settings.autoTdpDefaultEnabled
-    val tier = if (perGame) PerAppConfig.tierFromBinding(perApp?.profileBinding)
+    // Per-Game with no profile = the game follows the global tier (GitHub #31), same as autoOn above.
+    val tier = if (perGame) QuickAccessPerApp.effectiveTier(perApp, settings.activeTierLabel)
     else PowerTier.entries.firstOrNull { it.label == settings.activeTierLabel }
     // Mode is a VERTICAL radio list (D-pad ↑/↓ moves between modes, A selects) — index 0 = AutoTDP, 1.. = the
     // power tiers, exactly one filled. A wrapped horizontal chip row used to trap the cursor (you could only
@@ -315,7 +590,11 @@ private fun performanceItems(
             onPendingScope(null)
         },
     )
-    items += modeRadioItem("AutoTDP", "Auto-hold target FPS at min power", selectedMode == 0) {
+    // The AutoTDP row names what it is holding (the 2.0 board): "Efficient · 60" once selected.
+    val autoFps = if (perGame) QuickAccessPerApp.effectiveFps(perApp, settings.autoTdpFpsTarget) else settings.autoTdpFpsTarget
+    val autoBias = if (perGame) QuickAccessPerApp.effectiveBias(perApp, settings.autoTdpBias) else settings.autoTdpBias
+    val autoTag = if (selectedMode == 0) "${biasLabel(autoBias)} · ${if (autoFps <= 0) "Max" else autoFps}" else "Holds your frame target"
+    items += modeRadioItem("AutoTDP", autoTag, selectedMode == 0) {
         if (!autoOn) onAction(QuickAccessAction.ToggleAutoTdp) // selecting AutoTDP turns it on (never off)
     }
     PowerTier.entries.forEachIndexed { i, t ->
@@ -327,13 +606,22 @@ private fun performanceItems(
     val stockSelected = if (perGame) PerAppConfig.isAutoOff(perApp?.profileBinding) else !autoOn && tier == null
     items += modeRadioItem(
         "Stock",
-        if (perGame) "Don't tune this game — PULSE hands off" else "No tuning by default",
+        if (perGame) "Don't tune this game" else "No tuning by default",
         stockSelected,
     ) { if (!stockSelected) onAction(QuickAccessAction.SetStockMode) }
     // Gate on the SELECTED MODE being Custom (AutoTDP outranks the tier, same precedence as the radio list) —
     // gating on `tier` alone left these stuck open after picking AutoTDP in Global scope, because the global
     // activeTierLabel stays "Custom" (it's never null) even while AutoTDP is the active mode.
-    if (!autoOn && tier == PowerTier.CUSTOM) {
+    // An AutoTDP session running on the game in front owns the clocks (it re-asserts its own caps every tick),
+    // so a Custom edit here could only be SAVED, never applied — and the game-exit restore then left the main
+    // screen showing that Power Target over the pre-game caps (C8, 2026-11-14 audit). User-chosen: show the
+    // rows, but disabled and saying why.
+    val autoTdpOwnsClocks = stats.autoTdp != null
+    if (!autoOn && tier == PowerTier.CUSTOM && autoTdpOwnsClocks) {
+        val pt = if (settings.powerTargetEnabled) settings.powerTargetPercent else 100
+        items += lockedNavItem("Power target", "$pt%", AUTOTDP_OWNS_CLOCKS)
+        stats.gpuCapKhz?.let { items += lockedNavItem("GPU cap", "${it / 1000} MHz", AUTOTDP_OWNS_CLOCKS) }
+    } else if (!autoOn && tier == PowerTier.CUSTOM) {
         // Custom's in-game levers (fixes "Custom shows nothing to tune"). Both edit the GLOBAL Custom tuning —
         // they define the Custom tier itself; a per-game Custom binding references the same values.
         // Power Target: 100% = uncapped. Value comes from settings (the reactive feed reflects it within ms).
@@ -358,11 +646,11 @@ private fun performanceItems(
     }
     if (autoOn) {
         val fps = if (perGame) QuickAccessPerApp.effectiveFps(perApp, settings.autoTdpFpsTarget) else settings.autoTdpFpsTarget
-        items += chipNavItem("Frame target", FPS_OPTIONS.map { it.toString() }, FPS_OPTIONS.indexOf(fps)) { i ->
-            onAction(QuickAccessAction.SetFpsTarget(FPS_OPTIONS[i]))
+        items += chipNavItem("Target", fpsOptions.map { it.toString() }, fpsOptions.indexOf(fps)) { i ->
+            onAction(QuickAccessAction.SetFpsTarget(fpsOptions[i]))
         }
         val bias = if (perGame) QuickAccessPerApp.effectiveBias(perApp, settings.autoTdpBias) else settings.autoTdpBias
-        items += chipNavItem("Bias", AutoTdpBias.entries.map { biasLabel(it) }, AutoTdpBias.entries.indexOf(bias)) { i ->
+        items += chipNavItem("Bias", AutoTdpBias.entries.map { biasLabel(it) }, AutoTdpBias.entries.indexOf(bias), filled = false) { i ->
             onAction(QuickAccessAction.SetBias(AutoTdpBias.entries[i]))
         }
         val park = if (perGame) QuickAccessPerApp.effectiveAggressivePark(perApp, settings.autoTdpAggressivePark) else settings.autoTdpAggressivePark
@@ -384,9 +672,10 @@ private fun fanItems(settings: AppSettings, onAction: (QuickAccessAction) -> Uni
                 onAction(QuickAccessAction.SetFanTargetTemp(settings.fanTargetTempC + d))
             }
         } else {
-            // Curve mode: the Cooler⟷Quieter live offset (steps of 5, ±FanCurve.MAX_BIAS; + = cooler/louder).
-            // Curve-knee editing stays in the app — drag doesn't translate to a D-pad.
-            items += stepperNavItem("Cooler ⟷ Quieter", fanBiasLabel(settings.fanBias)) { d ->
+            // Curve mode: the curve's live offset (steps of 5, ±FanCurve.MAX_BIAS; − = quieter, + = cooler/louder),
+            // named as on the app's Fan page. It read "Cooler ⟷ Quieter", the opposite way round from its − / +
+            // buttons, and wrapped onto two lines. Curve-knee editing stays in the app (drag doesn't map to a D-pad).
+            items += stepperNavItem("Curve offset", fanBiasValue(settings.fanBias), "− quieter · + cooler") { d ->
                 val next = (settings.fanBias + d * 5)
                     .coerceIn(-com.kei.pulse.model.FanCurve.MAX_BIAS, com.kei.pulse.model.FanCurve.MAX_BIAS)
                 if (next != settings.fanBias) onAction(QuickAccessAction.SetFanBias(next))
@@ -396,7 +685,10 @@ private fun fanItems(settings: AppSettings, onAction: (QuickAccessAction) -> Uni
     return items
 }
 
-/** "+10 cooler" / "0" / "−10 quieter" — the bias stepper's value readout. */
+/** "+10" / "0" / "-10": the curve offset stepper's value (its caption says which way is which). */
+private fun fanBiasValue(bias: Int): String = if (bias > 0) "+$bias" else "$bias"
+
+/** "+10 cooler" / "0" / "−10 quieter": the curve offset in the confirmation flash. */
 private fun fanBiasLabel(bias: Int): String = when {
     bias > 0 -> "+$bias cooler"
     bias < 0 -> "$bias quieter"
@@ -416,9 +708,19 @@ private fun lightingItems(settings: AppSettings, onAction: (QuickAccessAction) -
 
 private fun overlayItems(settings: AppSettings, onAction: (QuickAccessAction) -> Unit): List<NavItem> = buildList {
     add(toggleNavItem("Show overlay", settings.overlayEnabled) { onAction(QuickAccessAction.SetOverlayEnabled(!settings.overlayEnabled)) })
-    add(chipNavItem("Density", OverlayPreset.entries.map { it.label }, OverlayPreset.entries.indexOf(settings.overlayPreset)) { i ->
+    // "Layout", as Settings names the same choice (it said "Density").
+    add(chipNavItem("Layout", OverlayPreset.entries.map { it.label }, OverlayPreset.entries.indexOf(settings.overlayPreset)) { i ->
         onAction(QuickAccessAction.SetOverlayPreset(OverlayPreset.entries[i]))
     })
+    // Size of the floating layouts (the docked Compact bar has none); each layout keeps its own.
+    val preset = settings.overlayPreset
+    if (OverlayScale.appliesTo(preset)) {
+        val size = OverlayScale.of(settings, preset)
+        add(stepperNavItem("Size", "$size%") { d ->
+            val next = OverlayScale.stepped(size, d)
+            if (next != size) onAction(QuickAccessAction.SetOverlayScale(preset, next))
+        })
+    }
 }
 
 private fun systemItems(
@@ -438,6 +740,7 @@ private fun systemItems(
 private fun modeRadioItem(label: String, tagline: String, selected: Boolean, onSelect: () -> Unit) = NavItem(
     render = { focused -> QaFocusRow(focused) { QaModeRow(label, tagline, selected, onSelect) } },
     onActivate = onSelect,
+    holdsSelection = selected,
 )
 
 /**
@@ -484,8 +787,8 @@ private fun scopeNavItem(
     )
 }
 
-private fun chipNavItem(label: String, options: List<String>, selectedIndex: Int, onPick: (Int) -> Unit) = NavItem(
-    render = { focused -> QaFocusRow(focused) { QaSegmentedRow(label, options, selectedIndex, onPick) } },
+private fun chipNavItem(label: String, options: List<String>, selectedIndex: Int, filled: Boolean = true, onPick: (Int) -> Unit) = NavItem(
+    render = { focused -> QaFocusRow(focused) { QaSegmentedRow(label, options, selectedIndex, filled, onPick) } },
     // A is reserved for modes/toggles/buttons; a segmented selector is adjusted with D-pad LEFT/RIGHT. Touch
     // still taps a chip directly.
     onActivate = {},
@@ -502,8 +805,28 @@ private fun toggleNavItem(label: String, checked: Boolean, onToggle: () -> Unit)
     onRight = onToggle,
 )
 
-private fun stepperNavItem(label: String, value: String, onStep: (Int) -> Unit) = NavItem(
-    render = { focused -> QaFocusRow(focused) { QaStepperRow(label, value) { onStep(it) } } },
+/** A row that shows a value but cannot be changed right now, with the reason underneath. No actions. */
+private fun lockedNavItem(label: String, value: String, note: String) = NavItem(
+    render = { focused ->
+        QaFocusRow(focused) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(label, style = bodyStyle(15.sp, QaColors.Muted, FontWeight.Medium), modifier = Modifier.weight(1f))
+                    Text(value, style = bodyStyle(15.sp, QaColors.Muted, FontWeight.SemiBold))
+                }
+                Text(note, style = metaStyle(11.5.sp))
+            }
+        }
+    },
+)
+
+private const val AUTOTDP_OWNS_CLOCKS = "AutoTDP is managing clocks"
+
+/** How long an optimistic slider/stepper value may wait for the device readback before it is dropped. */
+private const val OPTIMISTIC_HOLD_MS = 3_000L
+
+private fun stepperNavItem(label: String, value: String, caption: String? = null, onStep: (Int) -> Unit) = NavItem(
+    render = { focused -> QaFocusRow(focused) { QaStepperRow(label, value, caption) { onStep(it) } } },
     onLeft = { onStep(-1) },
     onRight = { onStep(1) },
 )
@@ -531,14 +854,14 @@ private fun QaSlider(label: String, percent: Int, onSet: (Int) -> Unit) {
     val onSetState = rememberUpdatedState(onSet) // pointerInput captures once — read the latest via state
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(label.uppercase(), color = QaColors.Muted, fontSize = 10.sp, letterSpacing = 1.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-            Text("$percent%", color = accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(label, style = bodyStyle(15.sp, QaColors.Text, FontWeight.Medium), modifier = Modifier.weight(1f))
+            Text("$percent%", style = numStyle(15.sp, accent).copy(fontWeight = FontWeight.SemiBold))
         }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(12.dp)
-                .clip(RoundedCornerShape(6.dp))
+                .height(10.dp)
+                .clip(RoundedCornerShape(5.dp))
                 .background(QaColors.TrackBg)
                 .pointerInput(Unit) {
                     detectTapGestures { offset ->
@@ -550,7 +873,10 @@ private fun QaSlider(label: String, percent: Int, onSet: (Int) -> Unit) {
                 Modifier
                     .fillMaxHeight()
                     .fillMaxWidth((percent.coerceIn(0, 100)) / 100f)
-                    .background(accent, RoundedCornerShape(6.dp)),
+                    .background(
+                        Brush.horizontalGradient(listOf(accent.copy(alpha = 0.55f), accent)),
+                        RoundedCornerShape(5.dp),
+                    ),
             )
         }
     }
@@ -564,7 +890,7 @@ private val RGB_SWATCHES = listOf(
 @Composable
 private fun ColorSwatchRow(colors: List<Int>, selected: Int, onPick: (Int) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("COLOR", color = QaColors.Muted, fontSize = 10.sp, letterSpacing = 1.sp, fontWeight = FontWeight.Medium)
+        Text("COLOR", style = labelStyle(10.sp, QaColors.Muted, 0.14f))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             colors.forEach { c ->
                 val isSel = (c or 0xFF000000.toInt()) == (selected or 0xFF000000.toInt())
@@ -578,29 +904,6 @@ private fun ColorSwatchRow(colors: List<Int>, selected: Int, onPick: (Int) -> Un
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun RailIcon(icon: ImageVector, selected: Boolean, onClick: () -> Unit) {
-    val accent = MaterialTheme.colorScheme.primary
-    Box(
-        modifier = Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)).background(if (selected) accent else Color.Transparent).clickable { onClick() },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(icon, contentDescription = null, tint = if (selected) MaterialTheme.colorScheme.onPrimary else QaColors.Muted, modifier = Modifier.size(17.dp))
-    }
-}
-
-@Composable
-private fun TelemetryStrip(stats: OverlayStats) {
-    val accent = MaterialTheme.colorScheme.primary
-    val t = stats.telemetry
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("${stats.fps?.fps?.toInt() ?: "—"} FPS", color = accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-        Text("CPU ${t.cpuTempC ?: "—"}°", color = meterTempColor(t.cpuTempC), fontSize = 12.sp)
-        Text("GPU ${t.gpuTempC ?: "—"}°", color = meterTempColor(t.gpuTempC), fontSize = 12.sp)
-        stats.powerDrawW?.let { Text("%.1f W".format(it), color = QaColors.Muted, fontSize = 12.sp) }
     }
 }
 
@@ -632,13 +935,14 @@ private fun flashLabel(a: QuickAccessAction): String? = when (a) {
     is QuickAccessAction.SetFanMode -> "Fan ${FanController.MODES.firstOrNull { it.value == a.mode }?.label ?: a.mode}"
     is QuickAccessAction.SetFanSmart -> "Hold target temp ${if (a.enabled) "on" else "off"}"
     is QuickAccessAction.SetFanTargetTemp -> "Target temp ${a.tempC}°C"
-    is QuickAccessAction.SetFanBias -> "Fan bias ${fanBiasLabel(a.bias)}"
+    is QuickAccessAction.SetFanBias -> "Curve offset ${fanBiasLabel(a.bias)}"
     is QuickAccessAction.SetPowerTarget -> "Power target ${a.percent}%"
     is QuickAccessAction.SetGpuCap -> "GPU cap ${a.freqKhz / 1000} MHz"
     is QuickAccessAction.SetRgbMode -> "Lighting ${a.mode.label}"
     is QuickAccessAction.SetRgbColor -> "Color applied"
     is QuickAccessAction.SetOverlayEnabled -> "Overlay ${if (a.enabled) "on" else "off"}"
     is QuickAccessAction.SetOverlayPreset -> "Overlay ${a.preset.label}"
+    is QuickAccessAction.SetOverlayScale -> "${a.preset.label} size ${a.percent}%"
     is QuickAccessAction.SetBrightness, is QuickAccessAction.SetVolume -> null
     is QuickAccessAction.SetScope -> null
 }

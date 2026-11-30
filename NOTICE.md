@@ -6,8 +6,8 @@ PULSE is licensed under the **GNU General Public License v2.0** (see `LICENSE`).
 
 PULSE is a fork of **ClusterTune** by AurelioB, which is also licensed under GPL v2.0.
 The PServer / no-root command-execution approach and the profile/apply pipeline originate
-there. PULSE adds GPU (Adreno) frequency control, multi-device awareness (Odin 3 / Thor /
-Retroid Pocket 6), and a new "PULSE" HUD interface.
+there. PULSE adds GPU (Adreno) frequency control, multi-device awareness (AYN Odin 3 and Thor,
+Retroid, AYANEO), and a new "PULSE" HUD interface.
 
 - ClusterTune: https://github.com/AurelioB/cluster-tune
 
@@ -20,8 +20,8 @@ ClusterTune in turn credits:
 
 ## Bundled fonts
 
-- **Chakra Petch** and **IBM Plex Mono** are licensed under the SIL Open Font License 1.1.
-  Full license texts are in `licenses/OFL-ChakraPetch.txt` and `licenses/OFL-IBMPlexMono.txt`.
+**Chakra Petch**, **Inter**, **Orbitron**, **Share Tech Mono**, **Barlow Condensed**, **Michroma** and **Saira** are
+licensed under the SIL Open Font License 1.1. Each one's full license text is in `licenses/OFL-<font>.txt`.
 
 ## AI assistance disclosure
 

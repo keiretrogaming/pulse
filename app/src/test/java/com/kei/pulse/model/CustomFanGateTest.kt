@@ -56,6 +56,31 @@ class CustomFanGateTest {
         assertEquals(0, s.idleTicks)
     }
 
+    @Test fun `a released fan ignores a wish wobbling just above the floor - no idle flap`() {
+        // Field log 193023: the PI's wish wobbled 20↔21 % on a cool home screen and the gate flapped every 7–9 s.
+        var s = CustomFanState(active = false, idleTicks = 6)
+        listOf(21, 20, 22, 21, 23, 20).forEach { wish ->
+            s = CustomFanGate.next(s, tempC = 38, targetPercent = wish, floorPercent = floor)
+            assertFalse("wish $wish% must not re-engage a released fan", s.active)
+        }
+    }
+
+    @Test fun `a released fan re-engages once the wish clears the margin`() {
+        val s = CustomFanGate.next(
+            CustomFanState(active = false, idleTicks = 6),
+            tempC = 38,
+            targetPercent = floor + CustomFanGate.ENGAGE_MARGIN_PERCENT + 1,
+            floorPercent = floor,
+        )
+        assertTrue(s.active)
+    }
+
+    @Test fun `an engaged fan keeps the old release rule - any wish above the floor holds it`() {
+        val s = CustomFanGate.next(CustomFanState(active = true, idleTicks = 3), tempC = 38, targetPercent = 21, floorPercent = floor)
+        assertTrue(s.active)
+        assertEquals(0, s.idleTicks)
+    }
+
     @Test fun `exactly at the engage temp counts as warm`() {
         // The threshold is strict (tempC < engageTempC is idle), so temp == ENGAGE_TEMP_C is warm → Custom.
         val s = CustomFanGate.next(CustomFanState(), tempC = engage, targetPercent = 20, floorPercent = floor)

@@ -35,8 +35,8 @@ android {
         applicationId = "com.kei.pulse"
         minSdk = 31
         targetSdk = 34
-        versionCode = 303
-        versionName = "1.19.6"
+        versionCode = 316
+        versionName = "2.0.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -98,10 +98,26 @@ android {
 
     buildFeatures {
         compose = true
+        // BuildConfig.VERSION_NAME/VERSION_CODE: shown in Settings → About, and stamped into every crash
+        // record. Compile-time constants on purpose — the crash handler must not make a PackageManager
+        // binder call from inside a dying process.
+        buildConfig = true
     }
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+    testOptions {
+        unitTests {
+            // Robolectric needs the merged resources (fonts, strings) for the 2.0 UI screenshot tests.
+            isIncludeAndroidResources = true
+            all { test ->
+                // Screenshot tests (ui/shots) run only with -Ppulse.shots=1; the normal suite skips them.
+                test.systemProperty("pulse.shots", project.findProperty("pulse.shots")?.toString() ?: "0")
+                test.systemProperty("pulse.shotsDir", rootProject.file("../docs/ui2-shots").absolutePath)
+                test.systemProperty("roborazzi.test.record", "true")
+            }
         }
     }
 }
@@ -131,6 +147,12 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
+    // 2.0 UI screenshot tests: render Compose on the JVM (test-only, never in the APK).
+    testImplementation(composeBom)
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    testImplementation("org.robolectric:robolectric:4.13")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi:1.20.0")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.20.0")
 }
 
 // Forward -Dreplay.logcat=<path> to the unit-test JVM so AutoTdpReplayTest.adHocReplayOfASharedCapture can

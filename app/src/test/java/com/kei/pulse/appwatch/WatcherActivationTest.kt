@@ -109,4 +109,39 @@ class WatcherActivationTest {
         val fanAndAuto = nothing.copy(managedFanMode = FanController.CUSTOM, autoTdpDefaultEnabled = true)
         assertTrue(shouldRun(fanAndAuto, hasUsageAccess = false))
     }
+
+    // --- the Usage Access banner (2026-11-14 audit) ---
+
+    @Test
+    fun bannerShowsWhenAForegroundFeatureIsOnWithoutUsageAccess() {
+        assertTrue(WatcherActivation.usageAccessMissing(true, false, nothing, hasUsageAccess = false))
+        assertTrue(WatcherActivation.usageAccessMissing(false, true, nothing, hasUsageAccess = false))
+        assertTrue(WatcherActivation.usageAccessMissing(false, false, nothing.copy(autoTdpDefaultEnabled = true), false))
+        assertTrue(WatcherActivation.usageAccessMissing(false, false, nothing.copy(overlayEnabled = true), false))
+    }
+
+    @Test
+    fun noBannerWhenGrantedOrWhenNothingNeedsIt() {
+        assertFalse(WatcherActivation.usageAccessMissing(true, true, nothing, hasUsageAccess = true))
+        assertFalse(WatcherActivation.usageAccessMissing(false, false, nothing, hasUsageAccess = false))
+        // the global fan / RGB need no permission, so they never raise the banner
+        assertFalse(WatcherActivation.usageAccessMissing(false, false, nothing.copy(managedFanMode = FanController.CUSTOM), false))
+    }
+
+    // --- the "Display over other apps" banner (2026-11-15, Portal: a settings restore left the overlay ON without the
+    //     permission — nothing drew and nothing said why; the prompt only fires when the toggle is switched on) ---
+
+    @Test
+    fun overlayBannerShowsWhenTheOverlayOrBarIsOnWithoutThePermission() {
+        assertTrue(WatcherActivation.overlayPermissionMissing(nothing.copy(overlayEnabled = true), canDrawOverlays = false))
+        assertTrue(WatcherActivation.overlayPermissionMissing(nothing.copy(quickAccessEnabled = true), canDrawOverlays = false))
+    }
+
+    @Test
+    fun noOverlayBannerWhenGrantedOrWhenNothingDrawsOverGames() {
+        assertFalse(WatcherActivation.overlayPermissionMissing(nothing.copy(overlayEnabled = true, quickAccessEnabled = true), canDrawOverlays = true))
+        assertFalse(WatcherActivation.overlayPermissionMissing(nothing, canDrawOverlays = false))
+        // the fan / LEDs / AutoTDP draw nothing over games, so they never raise it
+        assertFalse(WatcherActivation.overlayPermissionMissing(nothing.copy(managedFanMode = FanController.CUSTOM, autoTdpDefaultEnabled = true), canDrawOverlays = false))
+    }
 }

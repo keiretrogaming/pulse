@@ -1,8 +1,14 @@
 package com.kei.pulse.data
 
+import android.content.Context
+import android.hardware.display.DisplayManager
+import android.view.Display
 import com.kei.pulse.model.CpuPolicyInfo
+import com.kei.pulse.model.DeviceProfiles
+import com.kei.pulse.model.RefreshRatePlan
 import com.kei.pulse.root.RootSupport
 import kotlin.math.pow
+import kotlin.math.roundToInt
 
 private fun cat(path: String): String? {
     val escaped = path.replace("'", "'\\''")
@@ -40,19 +46,14 @@ object BatteryReader {
 class GovernorController {
     fun readGovernor(policy: CpuPolicyInfo): String? = cat("${policy.policyPath}/scaling_governor")
 
-    private fun availableGovernors(policy: CpuPolicyInfo): List<String> =
+    fun availableGovernors(policy: CpuPolicyInfo): List<String> =
         cat("${policy.policyPath}/scaling_available_governors")
             ?.split(Regex("\\s+"))?.filter { it.isNotBlank() } ?: emptyList()
 
     /** Writes a raw kernel governor name to every CPU policy (used to restore a captured governor). */
     fun setGovernorRaw(policies: List<CpuPolicyInfo>, governor: String): Boolean {
-        val cpu = policies.filterNot { it.isGpu }
-        if (cpu.isEmpty() || governor.isBlank()) return false
-        val cmd = cpu.joinToString("; ") { p ->
-            val path = "${p.policyPath}/scaling_governor"
-            "chmod 666 $path; echo $governor > $path; chmod 644 $path"
-        }
-        RootSupport.runRootCommand(cmd)
+        if (policies.none { !it.isGpu } || governor.isBlank()) return false
+        RootSupport.runRootStatements(governorStatements(policies, governor))
         return true
     }
 
@@ -63,15 +64,21 @@ class GovernorController {
         val avail = availableGovernors(cpu.first())
         val chosen = option.candidates.firstOrNull { c -> avail.any { it.equals(c, true) } }
             ?: option.candidates.first()
-        val cmd = cpu.joinToString("; ") { p ->
-            val path = "${p.policyPath}/scaling_governor"
-            "chmod 666 $path; echo $chosen > $path; chmod 644 $path"
-        }
-        RootSupport.runRootCommand(cmd)
+        RootSupport.runRootStatements(governorStatements(policies, chosen))
         return chosen
     }
 
     companion object {
+        /**
+         * Set [governor] on EVERY CPU policy. Sent packed ([RootSupport.runRootStatements]): as one joined inline
+         * command only policy 0 ever changed (PServer runs ~the first 256 bytes — 2026-11-14).
+         */
+        fun governorStatements(policies: List<CpuPolicyInfo>, governor: String): List<String> =
+            policies.filterNot { it.isGpu }.flatMap { p ->
+                val path = "${p.policyPath}/scaling_governor"
+                listOf("chmod 666 $path", "echo $governor > $path", "chmod 644 $path")
+            }
+
         // Each option lists candidate kernel governors in preference order. "walt" is the
         // Odin 3 stock balanced scaler, so it maps to Balanced (schedutil as fallback).
         val OPTIONS = listOf(
@@ -90,20 +97,227 @@ class GovernorController {
 
 data class GovernorOption(val label: String, val candidates: List<String>)
 
-/** Display refresh-rate control via the platform refresh-rate settings. Reversible. */
-class RefreshRateController {
+/**
+ * Display refresh-rate control. Reversible. Two write mechanisms, decided once at construction (the Thor
+ * Screen-2 fix, 1.19.7):
+ *  - **single INTERNAL display** (Odin 3 / RP6 — including while docked to an external TV, which is
+ *    TYPE_EXTERNAL and must NOT flip the detection): the proven global `peak/min_refresh_rate` settings
+ *    write, byte-identical to every prior release;
+ *  - **DUAL internal displays** (the AYN Thor's main panel + "Screen-2"): ANY global-settings change makes
+ *    the vendor framework recompute BOTH displays' policies and request a mode id that doesn't exist on
+ *    Screen-2 (`E/DisplayDevice: … invalid mode 0|1` — the panel freezes, and a later suspend/resume can
+ *    wedge both panels until reboot; killed the bottom screen twice in testing). These devices are
+ *    **never-touch**: every write is the per-display `cmd display set-user-preferred-display-mode
+ *    <w> <h> <hz> 0` REQUEST (pins the MAIN panel only, can never recompute Screen-2), and the globals
+ *    stay vendor-QS-tile-owned — except [migrateLegacyGlobals], a ONE-TIME cleanup of pre-1.19.7 PULSE
+ *    residue (a stale `min_refresh_rate=120` outvotes everything and pins the panel at 120).
+ * The command choice is the pure, tested [RefreshRatePlan]; main-panel geometry comes from the platform
+ * `Display.getMode()` API (no shell parsing). A null [context] (unit tests / legacy construction) behaves
+ * as single-display.
+ */
+class RefreshRateController(context: Context? = null) {
+    private val displayManager =
+        context?.applicationContext?.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+
+    /**
+     * True only for a device with a SECOND BUILT-IN panel (the Thor) — never for a docked external TV.
+     * `Display.getType()`/TYPE_INTERNAL are hidden API (compile-probed), so two PUBLIC prongs stand in:
+     * the vendor's second-panel display name ("Screen-2" — a TV reports its EDID model name instead), or
+     * the known dual-screen product model ([DeviceProfiles.hasDualInternalDisplays]).
+     *
+     * The MODEL prong stands on its own (2026-11-14 audit): this is computed once per process, and a Thor
+     * whose bottom screen was OFF at that moment (Screen-2 not attached) used to read single-panel for the
+     * whole process — every refresh write then went to the GLOBAL settings, the exact Screen-2 freeze
+     * trigger. The Thor's second panel is built in, and the per-display write it gets instead targets
+     * display 0 only, so it is correct with Screen-2 on or off. The NAME prong still needs the second display
+     * attached, so a docked TV can't reroute a single-panel device.
+     */
+    private val dualInternalDisplay: Boolean by lazy {
+        if (DeviceProfiles.hasDualInternalDisplays(android.os.Build.MODEL)) return@lazy true
+        val displays = displayManager?.displays ?: return@lazy false
+        displays.size >= 2 && displays.any { it.name == SECOND_PANEL_NAME }
+    }
+
+    private fun mainMode(): Display.Mode? =
+        runCatching { displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.mode }.getOrNull()
+
+    /**
+     * The MAIN panel's real refresh modes (public `Display.supportedModes` — a READ, never a write, so it
+     * is safe on the dual-internal Thor too). This is the authority behind
+     * [com.kei.pulse.model.FpsEnforcementPlan]'s divisor law: the fps targets PULSE may offer are
+     * `panelMax ÷ n`, so they must come from the hardware rather than a hand-written table — the RP6
+     * reports exactly `{60, 120}` while this project's table claimed it had a 90 Hz mode for months.
+     * Empty when unreadable (no context / no DisplayManager); callers fall back to the profile table.
+     * A panel's mode list is fixed, so the result is memoized — but only when non-empty, so an early
+     * unreadable call can never freeze the device into its conservative fallback for the whole process.
+     */
+    fun panelRatesLive(): List<Int> {
+        cachedPanelRates?.let { return it }
+        val rates = runCatching {
+            displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.supportedModes
+                ?.map { it.refreshRate.roundToInt() }
+                ?.filter { it > 0 }
+                ?.distinct()
+                ?.sorted()
+                .orEmpty()
+        }.getOrDefault(emptyList())
+        if (rates.isNotEmpty()) cachedPanelRates = rates
+        return rates
+    }
+
+    @Volatile
+    private var cachedPanelRates: List<Int>? = null
+
+    /**
+     * The ceiling the vendor QS tile currently allows, on a dual-internal device. **A READ of the globals,
+     * which was never the Screen-2 hazard — only WRITING them recomputes the second panel's policy.**
+     *
+     * Taken as `max(tile global, live main-panel mode)`: a per-display preferred-mode request can pin the
+     * panel BELOW the tile but never above it, so whichever is higher is the true ceiling. Null when
+     * neither can be read — callers then assume [RefreshRatePlan.DUAL_INTERNAL_SAFE_HZ].
+     *
+     * **[allowRootRead] = false is for the MAIN THREAD.** PServer's `transact` blocks with NO timeout, so a
+     * root call during ViewModel construction is an ANR waiting for the day PServer is slow. Without it the
+     * ceiling comes from the live panel mode alone (the public Display API, no shell) — which can READ LOW,
+     * because Android drops the refresh rate for static content, so a Thor idling on a menu may report 60
+     * while its tile allows 120. That errs NARROW (a conservative grid), never wide, and callers that need
+     * the true ceiling re-read it off the main thread.
+     */
+    fun readTileCeilingHz(allowRootRead: Boolean = true): Int? {
+        val tile = if (allowRootRead) {
+            RootSupport.runRootCommand("settings get system peak_refresh_rate")
+                ?.trim()?.toFloatOrNull()?.roundToInt()?.takeIf { it > 0 }
+        } else {
+            null
+        }
+        val live = mainMode()?.refreshRate?.roundToInt()?.takeIf { it > 0 }
+        return listOfNotNull(tile, live).maxOrNull()
+    }
+
+    /**
+     * The panel rates AutoTDP may actually reach — [panelRatesLive] narrowed by the vendor tile on a
+     * dual-internal device (see [RefreshRatePlan.effectiveRates]). This, not the raw supported-mode list,
+     * is what the fps-target grid must derive from: on the Thor a mode above the tile is unreachable, so
+     * offering a target that needs one would be a chip that lies.
+     *
+     * Pass [allowRootRead] = false when calling from the main thread (see [readTileCeilingHz]). Single-panel
+     * devices never take the root path at all, so the flag is a no-op there.
+     */
+    fun effectivePanelRates(allowRootRead: Boolean = true): List<Int> = RefreshRatePlan.effectiveRates(
+        panelRatesLive(),
+        dualInternalDisplay,
+        if (dualInternalDisplay) readTileCeilingHz(allowRootRead) else null,
+    )
+
+    /** True for the Thor's dual-built-in-panel topology — the Thor-only gates (the AutoTDP 60-only clamp)
+     *  key off THIS, never the SoC (`QCS8550` can't tell the Thor from the RP6). */
+    val isDualInternal: Boolean get() = dualInternalDisplay
+
+    /**
+     * Single-panel only: true when `peak_refresh_rate` has never been set (the shell prints `null`). A FAILED
+     * read is NOT "unset" — it returns false, so PULSE never deletes a setting it simply couldn't read.
+     */
+    fun peakSettingUnset(): Boolean =
+        !dualInternalDisplay &&
+            RootSupport.runRootCommand("settings get system peak_refresh_rate")?.trim() == "null"
+
+    /**
+     * Put a CAPTURED rate back (single-panel): [RefreshRatePlan.UNSET_HZ] deletes PULSE's write (the setting
+     * had never been set), and a rate an older build saved that the panel can't do (1.19.6 offered 90 Hz)
+     * is snapped onto a real mode first — never written as-is.
+     */
+    fun restoreCaptured(hz: Int) {
+        if (dualInternalDisplay) return // dual-internal hands back by CLEARING the preference, never a rate
+        if (hz == RefreshRatePlan.UNSET_HZ) {
+            RootSupport.runRootCommand(RefreshRatePlan.UNSET_COMMAND)
+            com.kei.pulse.data.PulseLog.i("PulseRefresh", "restore — refresh setting was never set; PULSE's write deleted")
+            return
+        }
+        setRate(RefreshRatePlan.snapSaved(hz, panelRatesLive()) ?: hz)
+    }
+
     fun setRate(hz: Int): Boolean {
-        RootSupport.runRootCommand(
-            "settings put system peak_refresh_rate $hz; settings put system min_refresh_rate $hz",
+        val mode = if (dualInternalDisplay) mainMode() else null
+        val cmd = RefreshRatePlan.setRateCommand(
+            dualInternalDisplay,
+            mode?.physicalWidth,
+            mode?.physicalHeight,
+            hz,
+        )
+        if (cmd == null) {
+            // Dual-internal with unreadable panel geometry — the legacy global write is the
+            // Screen-2-unsafe one, so skip entirely (self-heals on the next successful read).
+            com.kei.pulse.data.PulseLog.w("PulseRefresh", "setRate($hz) skipped — main-panel mode unreadable on dual-display device")
+            return false
+        }
+        RootSupport.runRootCommand(cmd)
+        // Durable: which path applied the rate. The branch IS the safety story — "preferred-mode" never touches
+        // the Screen-2-unsafe globals; "legacy-globals" is single-panel only. A pulled log must show this.
+        com.kei.pulse.data.PulseLog.i(
+            "PulseRefresh",
+            "setRate($hz) via ${if (dualInternalDisplay) "preferred-mode (main panel only)" else "legacy globals"}",
         )
         return true
     }
 
+    /**
+     * Hand the panel back at the end of a tuning session, dual-internal only: CLEAR the per-display
+     * preference so the vendor QS tile owns the panel again between games. A no-op elsewhere — single-panel
+     * devices restore their captured rate through [setRate], because PULSE owns their globals and there is
+     * nothing to hand back to.
+     *
+     * This exists because AutoTDP now pins the Thor's panel to its (tile-bounded) max for the duration of a
+     * session. Re-pinning the captured rate on exit would leave a permanent PULSE-owned mode behind on the
+     * one device whose globals we deliberately never touch; clearing keeps our footprint session-scoped.
+     * Verified on the Thor 2026-07-24: `clear-user-preferred-display-mode 0` left both panels healthy with
+     * zero invalid-mode errors.
+     */
+    fun releaseSessionRefresh() {
+        val clear = RefreshRatePlan.clearCommand(dualInternalDisplay) ?: return
+        RootSupport.runRootCommand(clear)
+        com.kei.pulse.data.PulseLog.i("PulseRefresh", "session end — cleared display-0 preference (vendor tile owns the panel)")
+    }
+
+    /**
+     * ONE-TIME cleanup of the global peak/min residue pre-1.19.7 builds left on a dual-internal device
+     * (no-op elsewhere). The CALLER gates this on the persisted done-flag — running it more than once per
+     * install would re-roll the Screen-2 recompute dice for a user who has since set the vendor tile.
+     */
+    fun migrateLegacyGlobals() {
+        RefreshRatePlan.migrationCommand(dualInternalDisplay)?.let { RootSupport.runRootCommand(it) }
+    }
+
+    /** Current peak rate: dual-internal reads the LIVE main-panel mode (no shell at all); else the setting. */
     fun readPeak(): Int? =
-        RootSupport.runRootCommand("settings get system peak_refresh_rate")?.trim()?.toFloatOrNull()?.toInt()
+        if (dualInternalDisplay) {
+            mainMode()?.refreshRate?.roundToInt()
+        } else {
+            RootSupport.runRootCommand("settings get system peak_refresh_rate")?.trim()?.toFloatOrNull()?.toInt()
+        }
+
+    /**
+     * Stock hand-back (master off): dual-internal CLEARS the display-0 preference only (the globals are
+     * vendor-tile-owned and PULSE never wrote them); single-display restores the captured [capturedHz]
+     * via the legacy write (unchanged).
+     */
+    fun restoreStock(capturedHz: Int?) {
+        val clear = RefreshRatePlan.clearCommand(dualInternalDisplay)
+        when {
+            clear != null -> {
+                RootSupport.runRootCommand(clear)
+                com.kei.pulse.data.PulseLog.i("PulseRefresh", "restoreStock — cleared display-0 preference (dual-internal)")
+            }
+            capturedHz != null -> {
+                com.kei.pulse.data.PulseLog.i("PulseRefresh", "restoreStock — restoring captured ${capturedHz}Hz (single-panel)")
+                restoreCaptured(capturedHz) // UNSET deletes; a stale 90 snaps; emits its own line too
+            }
+            else -> com.kei.pulse.data.PulseLog.d("PulseRefresh", "restoreStock — nothing to restore")
+        }
+    }
 
     companion object {
-        val RATES = listOf(60, 90, 120)
+        /** The AYN vendor's name for the built-in second panel (captured from the Thor's DisplayDeviceInfo). */
+        private const val SECOND_PANEL_NAME = "Screen-2"
     }
 }
 
@@ -113,6 +327,10 @@ class RefreshRateController {
  * which the kernel requires. Passing the slowest level clears the floor.
  */
 class GpuFloorController {
+    /** Live `min_pwrlevel` index (0 = fastest) — the readback that proves a pin actually stuck. */
+    fun readMinLevel(kgslRoot: String): Int? =
+        RootSupport.runRootCommand("cat $kgslRoot/min_pwrlevel")?.trim()?.toIntOrNull()
+
     fun setFloorLevel(kgslRoot: String, floorLevel: Int): Boolean {
         val path = "$kgslRoot/min_pwrlevel"
         RootSupport.runRootCommand("chmod 666 $path; echo $floorLevel > $path; chmod 444 $path")
@@ -127,12 +345,21 @@ class GpuFloorController {
         val maxP = "$kgslRoot/max_pwrlevel"
         val minP = "$kgslRoot/min_pwrlevel"
         val level = RootSupport.runRootCommand("cat $maxP")?.trim()?.toIntOrNull() ?: return null
-        RootSupport.runRootCommand(
-            "chmod 666 $maxP; chmod 666 $minP; " +
-                "echo $level > $maxP; echo $level > $minP; " +
-                "chmod 444 $maxP; chmod 444 $minP",
-        )
+        RootSupport.runRootStatements(lockStatements(kgslRoot, level))
         return RootSupport.runRootCommand("cat $minP")?.trim()?.toIntOrNull()
+    }
+
+    companion object {
+        /** Pin both GPU bounds to [level] and lock them read-only (the old joined command left min 666). */
+        fun lockStatements(kgslRoot: String, level: Int): List<String> {
+            val maxP = "$kgslRoot/max_pwrlevel"
+            val minP = "$kgslRoot/min_pwrlevel"
+            return listOf(
+                "chmod 666 $maxP", "chmod 666 $minP",
+                "echo $level > $maxP", "echo $level > $minP",
+                "chmod 444 $maxP", "chmod 444 $minP",
+            )
+        }
     }
 }
 
@@ -184,7 +411,40 @@ data class TelemetrySnapshot(
  * CPU temperature on all three target devices (PServer's combined-stdout reply format is not
  * reliable on this firmware).
  */
-class TelemetryReader {
+/**
+ * Turn a PServer `/proc/stat` reply back into newline-separated per-core lines. The command collapses the
+ * lines with `;` (PServer hands back only the first stdout line), so this splits on `;` AND on real
+ * newlines, keeps only `cpuN …` rows, and returns null when no per-core row survived — which is how a
+ * truncated or empty reply stays "unknown" instead of becoming a bogus 0 % load.
+ */
+internal fun normalizeProcStatReply(raw: String?): String? =
+    raw?.split(';', '\n')
+        ?.map { it.trim() }
+        ?.filter { it.length > 3 && it.startsWith("cpu") && it[3].isDigit() }
+        ?.takeIf { it.isNotEmpty() }
+        ?.joinToString("\n")
+
+/**
+ * GitHub #18 ("CPU Load shows -", two reporters on Odin 3 fw 1.0.0.187 — while the maintainer's Odin on the
+ * SAME firmware reads it fine, so the cause is device-specific and not what the code suggested). Rather than
+ * guess again, the first time CPU load can't be computed in a process, say WHY in the durable log — which read
+ * failed and what came back — so a reporter's Share-diagnostics file names the cause. Once per process: this
+ * sits on the 1 s telemetry path.
+ */
+private val cpuLoadUnavailableReported = java.util.concurrent.atomic.AtomicBoolean(false)
+
+private fun reportCpuLoadUnavailable(why: String) {
+    if (cpuLoadUnavailableReported.compareAndSet(false, true)) {
+        PulseLog.w("PulseTelemetry", "cpu load unavailable: $why")
+    }
+}
+
+/**
+ * [scriptDir] non-null (the watcher service) reads every node in ONE root call per tick via [TelemetryBatch]; a
+ * failed or malformed batch falls back to the per-value reads for that tick. Null (the ViewModel, tests) keeps the
+ * per-value reads.
+ */
+class TelemetryReader(private val scriptDir: java.io.File? = null) {
     // Resolved once: which thermal zones report CPU / GPU temperature, found via the
     // single-value reads that work reliably (the shell chokes on multi-line loops).
     private var zonesResolved = false
@@ -209,21 +469,38 @@ class TelemetryReader {
      * Tries a direct file read first (free when SELinux allows), then small PServer commands.
      */
     private fun readProcStatCpuLines(): String? {
-        runCatching { java.io.File("/proc/stat").readLines() }.getOrNull()
+        val direct = runCatching { java.io.File("/proc/stat").readLines() }
+        direct.getOrNull()
             ?.filter { it.startsWith("cpu") }
             ?.takeIf { it.isNotEmpty() }
             ?.let { return it.joinToString("\n") }
-        return RootSupport.runRootCommand("grep '^cpu' /proc/stat 2>/dev/null")
-            ?.trim()?.takeIf { it.startsWith("cpu") }
-            ?: RootSupport.runRootCommand("head -n 12 /proc/stat 2>/dev/null")
-                ?.trim()?.takeIf { it.startsWith("cpu") }
+        val directWhy = direct.exceptionOrNull()?.javaClass?.simpleName ?: "no-cpu-lines"
+        // PServer returns only the FIRST stdout line on some builds, so the per-core lines are collapsed into
+        // ONE line and split back out here. (This was first suspected as GitHub #18's cause, but the
+        // maintainer's Odin on the same 1.0.0.187 firmware reads CPU load fine — the real cause is unknown,
+        // hence the one-shot reason line below.)
+        val grep = RootSupport.runRootCommand("grep '^cpu[0-9]' /proc/stat 2>/dev/null | tr '\\n' ';'")
+        normalizeProcStatReply(grep)?.let { return it }
+        val head = RootSupport.runRootCommand("head -n 12 /proc/stat 2>/dev/null | tr '\\n' ';'")
+        normalizeProcStatReply(head)?.let { return it }
+        statFailure = "direct=$directWhy grep=${describeReply(grep)} head=${describeReply(head)}"
+        return null
     }
+
+    /** Why the last `/proc/stat` read produced nothing — reported once (see [reportCpuLoadUnavailable]). */
+    @Volatile private var statFailure: String = ""
+
+    private fun describeReply(reply: String?): String =
+        if (reply == null) "null" else "len=${reply.length}:'${reply.take(40).map { if (it in ' '..'~') it else '?' }.joinToString("")}'"
 
     /** Aggregate (capacity-weighted) CPU load, raw per-core busy% (overlay histogram), and iowait%. */
     private data class CpuLoadResult(val overall: Int?, val perCore: List<Int>, val iowaitPct: Int?)
 
     private fun readCpuLoad(policies: List<CpuPolicyInfo>, curMhzByPolicy: Map<Int, Int>): CpuLoadResult {
-        val stat = readProcStatCpuLines() ?: return CpuLoadResult(null, emptyList(), null)
+        val stat = readProcStatCpuLines() ?: run {
+            reportCpuLoadUnavailable("stat-unreadable $statFailure")
+            return CpuLoadResult(null, emptyList(), null)
+        }
         val cores = mutableMapOf<Int, Pair<Long, Long>>()
         var iowaitSum = 0L
         var totalSum = 0L
@@ -239,7 +516,10 @@ class TelemetryReader {
             iowaitSum += fields[4]
             totalSum += total
         }
-        if (cores.isEmpty()) return CpuLoadResult(null, emptyList(), null)
+        if (cores.isEmpty()) {
+            reportCpuLoadUnavailable("no-per-core-rows first='${stat.lineSequence().firstOrNull()?.take(40)}'")
+            return CpuLoadResult(null, emptyList(), null)
+        }
         val prev = prevCoreJiffies
         prevCoreJiffies = cores
         // Aggregate iowait% over the same window (null on the first sample, before we have a baseline).
@@ -269,7 +549,10 @@ class TelemetryReader {
             weighted += busyFrac * clockFrac
             counted++
         }
-        if (counted == 0) return CpuLoadResult(null, emptyList(), iowaitPct)
+        if (counted == 0) {
+            reportCpuLoadUnavailable("no-delta cores=${cores.keys.sorted()} prev=${prev.keys.sorted()}")
+            return CpuLoadResult(null, emptyList(), iowaitPct)
+        }
         val overall = ((weighted / counted) * 100).toInt().coerceIn(0, 100)
         return CpuLoadResult(overall, perCore.toSortedMap().values.toList(), iowaitPct)
     }
@@ -309,15 +592,61 @@ class TelemetryReader {
         zonesResolved = true
     }
 
-    private fun readTemp(zone: String?): Int? {
-        val raw = zone?.let { cat("$it/temp") }?.toLongOrNull() ?: return null
+    private fun readTemp(zone: String?, get: (String) -> String? = ::cat): Int? {
+        val raw = zone?.let { get("$it/temp") }?.toLongOrNull() ?: return null
         val c = (if (raw > 1000) raw / 1000 else raw).toInt()
         return c.takeIf { it in 1..150 }
     }
 
+    /** One-shot reporting of a failed batch / its recovery, so a pulled log says which path telemetry is on. */
+    @Volatile private var batchDownReported = false
+
+    /**
+     * Every node [read] needs this tick, in one list: the batch reads exactly these, so a value is either served
+     * from the batch or (no batch) by its own `cat` — the parse below is identical either way.
+     */
+    private fun tickPaths(policies: List<CpuPolicyInfo>): List<String> = buildList {
+        policies.filterNot { it.isGpu }.forEach { add("${it.policyPath}/scaling_cur_freq") }
+        policies.firstOrNull { it.isGpu }?.policyPath?.let { root ->
+            GPU_NODES.forEach { add("$root/$it") }
+        }
+        BATTERY_NODES.forEach { add(it) }
+        cpuZone?.let { add("$it/temp") }
+        gpuZone?.let { add("$it/temp") }
+    }.distinct()
+
+    /** This tick's values from ONE root call, or null (no script dir, or a failed/malformed reply). */
+    private fun readBatch(paths: List<String>): Map<String, String?>? {
+        val dir = scriptDir ?: return null
+        val reply = RootSupport.runScriptFileResult(dir, TelemetryBatch.SCRIPT_NAME, TelemetryBatch.script(paths))
+        val parsed = TelemetryBatch.parse(reply.getOrNull(), paths)
+        if (parsed == null) {
+            if (!batchDownReported) {
+                batchDownReported = true
+                val r = reply.getOrNull()
+                PulseLog.w(
+                    "PulseTel",
+                    "batch read failed (${if (reply.isFailure) "root failure" else "reply len=${r?.length ?: -1}:" +
+                        "'${r?.take(60)?.replace('\n', ' ')}'"}) - reading values one by one",
+                )
+            }
+            return null
+        }
+        if (batchDownReported) {
+            batchDownReported = false
+            PulseLog.w("PulseTel", "batch read recovered")
+        }
+        return parsed
+    }
+
     fun read(policies: List<CpuPolicyInfo>): TelemetrySnapshot {
+        resolveZones() // before the batch so the temp nodes are in it (the zone scan runs once per process)
+        val batch = readBatch(tickPaths(policies))
+        val node: (String) -> String? = { path ->
+            if (batch != null && batch.containsKey(path)) batch[path] else cat(path)
+        }
         val cpu = policies.filterNot { it.isGpu }.associate { policy ->
-            policy.id to ((cat("${policy.policyPath}/scaling_cur_freq")?.toIntOrNull() ?: 0) / 1000)
+            policy.id to ((node("${policy.policyPath}/scaling_cur_freq")?.toIntOrNull() ?: 0) / 1000)
         }.filterValues { it > 0 }
         val cpuLoad = readCpuLoad(policies, cpu)
         val ram = readRam()
@@ -325,14 +654,14 @@ class TelemetryReader {
         val gpuPolicy = policies.firstOrNull { it.isGpu }
         val gpuRoot = gpuPolicy?.policyPath
         val gpuMhz = gpuRoot?.let {
-            (cat("$it/gpuclk")?.toLongOrNull()?.takeIf { hz -> hz > 0L }
-                ?: cat("$it/devfreq/cur_freq")?.toLongOrNull())
+            (node("$it/gpuclk")?.toLongOrNull()?.takeIf { hz -> hz > 0L }
+                ?: node("$it/devfreq/cur_freq")?.toLongOrNull())
                 ?.let { hz -> (hz / 1_000_000L).toInt() }
         }
         // Read back the live pwrlevel bounds (fastest = 0). The ceiling MHz comes from mapping max_pwrlevel
         // through the GPU's ascending freq table — same mapping the writer uses. Diagnostic for Batch 4.
-        val gpuMaxLevel = gpuRoot?.let { cat("$it/max_pwrlevel")?.toIntOrNull() }
-        val gpuMinLevel = gpuRoot?.let { cat("$it/min_pwrlevel")?.toIntOrNull() }
+        val gpuMaxLevel = gpuRoot?.let { node("$it/max_pwrlevel")?.toIntOrNull() }
+        val gpuMinLevel = gpuRoot?.let { node("$it/min_pwrlevel")?.toIntOrNull() }
         val gpuCeilingMhz = gpuPolicy?.supportedFrequencies
             ?.takeIf { it.isNotEmpty() }
             ?.let { freqs ->
@@ -341,7 +670,7 @@ class TelemetryReader {
                 freqs[idx] / 1000 // ascending kHz → MHz
             }
         val gpuBusy = gpuRoot?.let { root ->
-            cat("$root/gpu_busy_percentage")?.let { Regex("(\\d+)").find(it)?.groupValues?.get(1)?.toIntOrNull() }
+            node("$root/gpu_busy_percentage")?.let { Regex("(\\d+)").find(it)?.groupValues?.get(1)?.toIntOrNull() }
         }
         // kgsl busy% is relative to the current (often idle-downclocked) frequency, so it reads
         // absurdly high at idle. Weight it by clock to show utilisation of full GPU capacity.
@@ -351,21 +680,20 @@ class TelemetryReader {
         } else {
             gpuBusy
         }
-        val battery = cat("/sys/class/power_supply/battery/capacity")?.toIntOrNull()
+        val battery = node("/sys/class/power_supply/battery/capacity")?.toIntOrNull()
         // Unknown/missing status defaults to discharging so behaviour matches pre-status builds.
-        val status = cat("/sys/class/power_supply/battery/status")
+        val status = node("/sys/class/power_supply/battery/status")
         val isDischarging = status == null || status.equals("Discharging", ignoreCase = true)
 
-        val currentUa = cat("/sys/class/power_supply/battery/current_now")?.toLongOrNull()
+        val currentUa = node("/sys/class/power_supply/battery/current_now")?.toLongOrNull()
         val drawMa = currentUa?.let { (kotlin.math.abs(it) / 1000L).toInt() }?.takeIf { it > 0 }
-        val voltageUv = cat("/sys/class/power_supply/battery/voltage_now")?.toLongOrNull()
+        val voltageUv = node("/sys/class/power_supply/battery/voltage_now")?.toLongOrNull()
         val drawW = if (currentUa != null && voltageUv != null && voltageUv > 0) {
             (kotlin.math.abs(currentUa) / 1_000_000.0 * (voltageUv / 1_000_000.0)).toFloat().takeIf { it > 0f }
         } else {
             null
         }
 
-        resolveZones()
         return TelemetrySnapshot(
             cpuClocksMhz = cpu,
             cpuLoadPercent = cpuLoad.overall,
@@ -378,14 +706,25 @@ class TelemetryReader {
             gpuBusyPercent = gpuBusy,
             gpuLoadPercent = gpuLoad,
             batteryPercent = battery,
-            cpuTempC = readTemp(cpuZone),
-            gpuTempC = readTemp(gpuZone) ?: readTemp(gpuRoot),
+            cpuTempC = readTemp(cpuZone, node),
+            gpuTempC = readTemp(gpuZone, node) ?: readTemp(gpuRoot, node),
             batteryDrawMa = drawMa,
             batteryDrawW = drawW,
             isDischarging = isDischarging,
             ramUsedMb = ram.first,
             ramTotalMb = ram.second,
             ramUsedPercent = ram.third,
+        )
+    }
+
+    private companion object {
+        /** Under the GPU root: every node [read] uses (incl. the clock fallback and the kgsl temp fallback). */
+        val GPU_NODES = listOf("gpuclk", "devfreq/cur_freq", "max_pwrlevel", "min_pwrlevel", "gpu_busy_percentage", "temp")
+        val BATTERY_NODES = listOf(
+            "/sys/class/power_supply/battery/capacity",
+            "/sys/class/power_supply/battery/status",
+            "/sys/class/power_supply/battery/current_now",
+            "/sys/class/power_supply/battery/voltage_now",
         )
     }
 }
@@ -455,28 +794,31 @@ class CpuFloorController {
         if (cpu.isEmpty()) return false
         // Clearing the floor resets every cluster (incl. prime) to its lowest OPP — unchanged behaviour.
         if (percent <= 0) {
-            val cmd = cpu.joinToString("; ") { p ->
-                val path = "${p.policyPath}/scaling_min_freq"
-                "chmod 666 $path; echo ${p.minFreq} > $path; chmod 644 $path"
-            }
-            RootSupport.runRootCommand(cmd)
+            RootSupport.runRootStatements(resetStatements(cpu))
             return true
         }
         // Raise: skip the PRIME (its min is the cap apply's 444-locked node) and clamp the rest to <= cap.
-        val cmd = floorableClusters(cpu).joinToString("; ") { p ->
+        val statements = floorableClusters(cpu).flatMap { p ->
             // Never raise this cluster's min above its current cap (scaling_max) — that would make the
             // kernel clamp the cap back up. Live-read the cap; fall back to the requested floor if absent.
             val cap = cat("${p.policyPath}/scaling_max_freq")?.toIntOrNull()
             val target = floorTargetFor(p, percent, cap)
             val path = "${p.policyPath}/scaling_min_freq"
-            "chmod 666 $path; echo $target > $path; chmod 644 $path"
+            listOf("chmod 666 $path", "echo $target > $path", "chmod 644 $path")
         }
-        if (cmd.isBlank()) return true // only a prime cluster exists (nothing safe to floor) — no-op success
-        RootSupport.runRootCommand(cmd)
+        if (statements.isEmpty()) return true // only a prime cluster exists (nothing safe to floor) — no-op success
+        RootSupport.runRootStatements(statements)
         return true
     }
 
     companion object {
+        /** Reset every CPU cluster's min to its lowest OPP (writable 644) — packed, so every cluster lands. */
+        fun resetStatements(cpu: List<CpuPolicyInfo>): List<String> =
+            cpu.filterNot { it.isGpu }.flatMap { p ->
+                val path = "${p.policyPath}/scaling_min_freq"
+                listOf("chmod 666 $path", "echo ${p.minFreq} > $path", "chmod 644 $path")
+            }
+
         /** The CPU clusters a raise may floor: every cluster EXCEPT the prime (highest-freq policy). */
         internal fun floorableClusters(cpu: List<CpuPolicyInfo>): List<CpuPolicyInfo> {
             val primeId = cpu.maxByOrNull { it.selectableMaxFreq }?.id

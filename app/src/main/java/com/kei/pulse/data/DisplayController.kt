@@ -22,7 +22,13 @@ class DisplayController {
         return DisplaySpec(w, h, d)
     }
 
-    /** percent >= 100 resets to native. Aspect ratio is preserved (both axes scaled). */
+    /**
+     * percent >= 100 resets to native. Aspect ratio is preserved (both axes scaled).
+     *
+     * Returns whether the root command actually RAN. It used to return `true` unconditionally — i.e. it
+     * reported success even when PServer was absent and nothing happened. A null reply is PServer failing the
+     * transact (see [RootSupport]); a successful write legitimately replies empty, so only null is a failure.
+     */
     fun applyScale(native: DisplaySpec, percent: Int): Boolean {
         if (percent >= 100) return reset()
         val w = (native.width.toLong() * percent / 100).toInt()
@@ -32,16 +38,22 @@ class DisplayController {
             append("wm size ${w}x${h}")
             if (d > 0) append("; wm density $d")
         }
-        RootSupport.runRootCommand(cmd)
-        return true
+        val ok = RootSupport.runRootCommand(cmd) != null
+        if (!ok) PulseLog.e(TAG, "render scale $percent% (${w}x$h d=$d) did not apply — no PServer reply")
+        else PulseLog.i(TAG, "render scale applied percent=$percent size=${w}x$h density=$d")
+        return ok
     }
 
     fun reset(): Boolean {
-        RootSupport.runRootCommand("wm size reset; wm density reset")
-        return true
+        val ok = RootSupport.runRootCommand("wm size reset; wm density reset") != null
+        if (!ok) PulseLog.e(TAG, "render scale reset did not apply — no PServer reply")
+        else PulseLog.i(TAG, "render scale reset to native")
+        return ok
     }
 
     companion object {
+        private const val TAG = "PulseDisplay"
+
         /** Offered render scales (percent of native). 100 = native. */
         val SCALES = listOf(100, 85, 75, 67, 50)
     }

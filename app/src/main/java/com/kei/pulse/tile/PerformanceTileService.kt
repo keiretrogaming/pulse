@@ -1,45 +1,75 @@
 package com.kei.pulse.tile
 
+import android.app.ActivityOptions
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
-import android.util.Log
+import android.view.Display
 import android.widget.Toast
 import com.kei.pulse.AppContainer
+import com.kei.pulse.MainActivity
 import com.kei.pulse.R
 import com.kei.pulse.TileControlActivity
-import com.kei.pulse.model.AppSettings
-import com.kei.pulse.model.PowerTier
+import com.kei.pulse.appwatch.ForegroundAppMonitorService
+import com.kei.pulse.data.BackgroundErrors
+import com.kei.pulse.data.PulseLog
 import com.kei.pulse.model.ProfileStateResolver
-import com.kei.pulse.model.TileInteractionBehavior
-import com.kei.pulse.model.TunerState
+import com.kei.pulse.model.TilePlan
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.lang.ref.WeakReference
 
+/** PULSE's Quick Settings tile. What it says and does is [TilePlan]; this only talks to Android. */
 class PerformanceTileService : TileService() {
 
-    // All tile work runs off the main thread: PServer reads/applies block, and runBlocking on the
+    // All tile work runs off the main thread: root reads/applies block, and runBlocking on the
     // main thread is exactly what froze the UI under load. qsTile mutations switch back to Main.
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val serviceScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.IO + BackgroundErrors.handler(TAG))
 
     companion object {
         private const val TAG = "PerformanceTile"
         private var activeService = WeakReference<PerformanceTileService>(null)
 
+        /** Mode switches outlive the service: Android unbinds the tile a moment after the pull-down closes. */
+        private val switchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + BackgroundErrors.handler(TAG))
+
+        /** One switch at a time: two quick taps must step two modes on, not read the same one twice. */
+        private val switching = Mutex()
+
         fun refreshActiveTile(): Boolean {
             val service = activeService.get() ?: return false
             service.refreshTileState()
             return true
+        }
+
+        private fun nextMode(app: Context) {
+            switchScope.launch {
+                switching.withLock {
+                    val container = AppContainer(app)
+                    val settings = container.settingsStorage.settings.first()
+                    val mode = TilePlan.next(TilePlan.current(settings), ForegroundAppMonitorService.hasUsageAccess(app))
+                    val outcome = ForegroundAppMonitorService.setGlobalMode(app, mode)
+                    refreshActiveTile()
+                    toast(app, TilePlan.message(mode, outcome, settings.autoTdpFpsTarget))
+                }
+            }
+        }
+
+        private fun toast(app: Context, message: String) {
+            Handler(Looper.getMainLooper()).post { Toast.makeText(app, message, Toast.LENGTH_SHORT).show() }
         }
     }
 
@@ -75,91 +105,50 @@ class PerformanceTileService : TileService() {
 
     private fun refreshTileState() {
         serviceScope.launch {
-            runCatching {
-                val container = AppContainer(applicationContext)
-                val state = container.repository.observeState().first()
-                val settings = container.settingsStorage.settings.first()
-                val presentation = buildTilePresentation(state, settings)
-                val visualState = buildTileVisualState(state)
-                withContext(Dispatchers.Main) {
-                    qsTile?.apply {
-                        label = presentation.label
-                        subtitle = presentation.subtitle
-                        this.state = visualState
-                        updateTile()
-                    }
-                }
-            }.onFailure { throwable ->
-                Log.e(TAG, "Failed to refresh tile state", throwable)
-                withContext(Dispatchers.Main) {
-                    qsTile?.apply {
-                        label = getString(R.string.tile_title)
-                        subtitle = getString(R.string.tile_state_unavailable)
-                        state = Tile.STATE_INACTIVE
-                        updateTile()
-                    }
+            val face = runCatching { currentFace() }
+                .onFailure { PulseLog.e(TAG, "Failed to refresh tile state", it) }
+                .getOrElse { TilePlan.Face(getString(R.string.tile_title), getString(R.string.tile_state_unavailable), lit = false) }
+            withContext(Dispatchers.Main) {
+                qsTile?.apply {
+                    label = face.label
+                    subtitle = face.subtitle
+                    state = if (face.lit) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+                    updateTile()
                 }
             }
         }
     }
 
-    private data class TilePresentation(
-        val label: String,
-        val subtitle: String,
-    )
-
-    private fun buildTilePresentation(state: TunerState, settings: AppSettings): TilePresentation {
-        if (!state.isPServerAvailable) {
-            return TilePresentation(
-                label = getString(R.string.tile_title),
-                subtitle = getString(R.string.tile_state_unavailable),
-            )
-        }
-        // Tiers apply as MANUAL_PROFILE_ID, so "Manual" really means a tier is active — show it.
-        val manual = getString(R.string.tile_state_manual)
-        val profileName = effectiveTileProfileName(state)
-        val displayName = if (profileName == null || profileName == manual) {
-            settings.activeTierLabel.ifBlank { manual }
-        } else {
-            profileName
-        }
-        return if (settings.tileTapBehavior == TileInteractionBehavior.CYCLE_PROFILES) {
-            // Cycle mode taps the tile to change profile, so the active name is the headline.
-            TilePresentation(label = displayName, subtitle = getString(R.string.tile_title))
-        } else {
-            TilePresentation(label = getString(R.string.tile_title), subtitle = displayName)
-        }
+    private suspend fun currentFace(): TilePlan.Face {
+        val container = AppContainer(applicationContext)
+        val settings = container.settingsStorage.settings.first()
+        val root = container.repository.isRootAvailable
+        // The applied profile's name costs a read of the device's clocks, so it is looked up only where it can show.
+        val named = root && settings.pulseEnabled && !settings.autoTdpDefaultEnabled
+        return TilePlan.face(settings, root, if (named) appliedProfileName(container) else null)
     }
 
-    private fun buildTileVisualState(state: TunerState): Int {
-        if (!state.isPServerAvailable) return Tile.STATE_INACTIVE
-        val activeProfileId = effectiveTileProfileId(state)
-        val activeName = effectiveTileProfileName(state)
-        val stockIsActive = activeProfileId == ProfileStateResolver.STOCK_PROFILE_ID || activeName == "Stock"
-        return if (stockIsActive) Tile.STATE_INACTIVE else Tile.STATE_ACTIVE
-    }
-
-    private fun effectiveTileProfileId(state: TunerState): String? {
-        return state.lastAppliedDisplayProfileId
+    /** The saved profile that is applied; null for a mode (tiers and Custom apply as the "manual" profile). */
+    private suspend fun appliedProfileName(container: AppContainer): String? {
+        val state = container.repository.observeState().first()
+        val applied = state.lastAppliedDisplayProfileId
             ?.takeIf { id ->
                 id == ProfileStateResolver.MANUAL_PROFILE_ID ||
                     id == ProfileStateResolver.STOCK_PROFILE_ID ||
-                    state.displayProfiles.any { profile -> profile.id == id }
+                    state.displayProfiles.any { it.id == id }
             }
             ?: state.activeDisplayProfileId
-    }
-
-    private fun effectiveTileProfileName(state: TunerState): String? {
-        val effectiveId = effectiveTileProfileId(state)
-        if (effectiveId == ProfileStateResolver.MANUAL_PROFILE_ID) {
-            return getString(R.string.tile_state_manual)
+        return when (applied) {
+            ProfileStateResolver.MANUAL_PROFILE_ID -> null
+            ProfileStateResolver.STOCK_PROFILE_ID -> TilePlan.STOCK_PROFILE
+            else -> state.displayProfiles.firstOrNull { it.id == applied }?.name
         }
-        return state.displayProfiles.firstOrNull { it.id == effectiveId }?.name
-            ?: state.activeDisplayProfileName
     }
 
     private fun persistTileAddedState(isAdded: Boolean) {
-        CoroutineScope(Dispatchers.IO).launch {
+        // Not serviceScope: onTileRemoved can be followed straight by onDestroy, which cancels that one and would
+        // drop this persist. The handler still keeps a failure from crashing PULSE.
+        switchScope.launch {
             AppContainer(applicationContext).settingsStorage.persistQuickSettingsTileAdded(isAdded)
         }
     }
@@ -178,79 +167,48 @@ class PerformanceTileService : TileService() {
         serviceScope.launch {
             runCatching {
                 val container = AppContainer(applicationContext)
-                val settings = container.settingsStorage.settings.first()
-                when (settings.tileTapBehavior) {
-                    TileInteractionBehavior.SHOW_DIALOG ->
-                        withContext(Dispatchers.Main) { launchDialogAndCollapse() }
-                    TileInteractionBehavior.OPEN_APP ->
-                        withContext(Dispatchers.Main) { launchAppAndCollapse() }
-                    TileInteractionBehavior.CYCLE_PROFILES -> cycleTierAndUpdate(container)
+                when (TilePlan.tap(container.settingsStorage.settings.first(), container.repository.isRootAvailable)) {
+                    TilePlan.Tap.SHOW_PANEL -> withContext(Dispatchers.Main) { launchPanelAndCollapse() }
+                    TilePlan.Tap.OPEN_APP -> withContext(Dispatchers.Main) { launchAppAndCollapse() }
+                    TilePlan.Tap.NEXT_MODE -> nextMode(applicationContext)
                 }
             }.onFailure { throwable ->
-                Log.e(TAG, "Failed to handle tile tap", throwable)
-                showToast(throwable.message ?: "Failed to handle tile tap")
+                PulseLog.e(TAG, "Failed to handle tile tap", throwable)
+                toast(applicationContext, throwable.message ?: "Failed to handle tile tap")
             }
         }
     }
 
-    private suspend fun cycleTierAndUpdate(container: AppContainer) {
-        val tierCycle = listOf(PowerTier.MAX, PowerTier.BALANCED, PowerTier.POWER_SAVING, PowerTier.CUSTOM)
-        val currentLabel = container.settingsStorage.settings.first().activeTierLabel
-        val currentIndex = tierCycle.indexOfFirst { it.label == currentLabel }
-        val nextTier = if (currentIndex == -1) tierCycle.first()
-                       else tierCycle[(currentIndex + 1) % tierCycle.size]
-        if (nextTier == PowerTier.CUSTOM) {
-            // Restore the user's saved Custom setup if they have one; otherwise
-            // just switch the label into Custom (manual) mode.
-            container.settingsStorage.persistActiveTierLabel(PowerTier.CUSTOM.label)
-            val restored = container.repository.restoreCustomValues()
-            updateTileToActive(container)
-            showToast(if (restored.isSuccess) "Applied Custom" else "Custom — adjust in app")
+    private fun launchPanelAndCollapse() {
+        openOnMainScreen = true
+        try {
+            launchIntentAndCollapse(TileControlActivity.createPanelIntent(applicationContext))
+        } finally {
+            openOnMainScreen = false
+        }
+    }
+
+    private var openOnMainScreen = false
+
+    /**
+     * Below Android 14 [startActivityAndCollapse] starts the activity through this (from 14 on SystemUI starts it, on its
+     * own screen). Without a screen named, Android opens the panel beside PULSE's other window: with PULSE on the Thor's
+     * second screen it came up there, not on the main screen where the tile was tapped.
+     */
+    override fun startActivity(intent: Intent) {
+        if (openOnMainScreen) {
+            super.startActivity(intent, ActivityOptions.makeBasic().setLaunchDisplayId(Display.DEFAULT_DISPLAY).toBundle())
         } else {
-            container.repository.applyTier(nextTier)
-                .onSuccess {
-                    container.settingsStorage.persistActiveTierLabel(nextTier.label)
-                    updateTileToActive(container)
-                    showToast("Applied ${nextTier.label}")
-                }
-                .onFailure { throwable ->
-                    showToast(throwable.message ?: "Failed to cycle tier")
-                }
+            super.startActivity(intent)
         }
     }
 
-    private suspend fun updateTileToActive(container: AppContainer) {
-        val refreshedState = container.repository.observeState().first()
-        val refreshedSettings = container.settingsStorage.settings.first()
-        val presentation = buildTilePresentation(refreshedState, refreshedSettings)
-        withContext(Dispatchers.Main) {
-            qsTile?.apply {
-                label = presentation.label
-                subtitle = presentation.subtitle
-                state = Tile.STATE_ACTIVE
-                updateTile()
-            }
-        }
-    }
-
-    private fun showToast(message: String) {
-        Handler(Looper.getMainLooper()).post {
-            Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun launchDialogAndCollapse() {
-        val intent = TileControlActivity.createDialogIntent(applicationContext)
-        launchIntentAndCollapse(intent)
-    }
-
-    @Suppress("DEPRECATION")
     private fun launchAppAndCollapse() {
-        val intent = Intent(applicationContext, com.kei.pulse.MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        }
-        launchIntentAndCollapse(intent)
+        launchIntentAndCollapse(
+            Intent(applicationContext, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            },
+        )
     }
 
     @Suppress("DEPRECATION")

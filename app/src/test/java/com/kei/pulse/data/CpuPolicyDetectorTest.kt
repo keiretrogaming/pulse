@@ -234,4 +234,32 @@ class CpuPolicyDetectorTest {
     ) : PrivilegedSysfsReader {
         override fun readText(path: String): String? = files[path]
     }
+
+    // --- PR #10 (jbripley): the kernel's list format allows ranges and commas ---
+
+    private val parser = CpuPolicyDetector(
+        fileSystem = FakeSysfsFileSystem(directories = emptyList(), files = emptyMap()),
+        privilegedReader = FakePrivilegedSysfsReader(emptyMap()),
+    )
+
+    @Test
+    fun `space-separated CPU lists parse as before`() {
+        assertEquals(listOf(0, 1, 2, 3, 4, 5), parser.parseCpuIds("0 1 2 3 4 5"))
+        assertEquals(listOf(6, 7), parser.parseCpuIds("6 7" + 10.toChar()))
+    }
+
+    @Test
+    fun `ranges and comma lists parse into every CPU they cover`() {
+        assertEquals(listOf(0, 1, 2, 3), parser.parseCpuIds("0-3"))
+        assertEquals(listOf(0, 1, 2, 3, 6), parser.parseCpuIds("0-3,6"))
+        assertEquals(listOf(2, 3, 4, 7), parser.parseCpuIds("2-4 7"))
+    }
+
+    @Test
+    fun `malformed or absurd ranges contribute nothing`() {
+        assertEquals(emptyList<Int>(), parser.parseCpuIds("3-1"))
+        assertEquals(emptyList<Int>(), parser.parseCpuIds("0-100000"))
+        assertEquals(listOf(5), parser.parseCpuIds("a-b 5"))
+        assertEquals(emptyList<Int>(), parser.parseCpuIds(null))
+    }
 }

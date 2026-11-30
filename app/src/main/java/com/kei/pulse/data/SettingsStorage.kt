@@ -1,8 +1,10 @@
 package com.kei.pulse.data
 
 import android.content.Context
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -14,6 +16,7 @@ import com.kei.pulse.model.FanCurve
 import com.kei.pulse.model.FanTempController
 import com.kei.pulse.model.OverlayElement
 import com.kei.pulse.model.OverlayPreset
+import com.kei.pulse.model.OverlayScale
 import com.kei.pulse.model.AutoTdpBias
 import com.kei.pulse.model.RgbMode
 import com.kei.pulse.model.RgbStick
@@ -28,18 +31,40 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-private val Context.settingsDataStore by preferencesDataStore(name = "android_tuner_settings")
+// corruptionHandler: without it, ONE corrupted preferences_pb (e.g. the process killed mid-write by a
+// package update — MY_PACKAGE_REPLACED skips onDestroy) throws CorruptionException on EVERY read forever:
+// deterministic crash-on-open in every component (MainActivity/.first() at onCreate, the watcher, the QS
+// tile, the boot receiver) that only a data wipe cures — the 2026-07-06 field report. Resetting the one
+// bad store to defaults and logging beats an unrecoverable crash loop.
+private val Context.settingsDataStore by preferencesDataStore(
+    name = "android_tuner_settings",
+    corruptionHandler = ReplaceFileCorruptionHandler {
+        PulseStoreHealth.corrupted = true
+        com.kei.pulse.data.PulseLog.e("PulseStore", "android_tuner_settings corrupted — resetting to defaults", it)
+        emptyPreferences()
+    },
+)
 
 class SettingsStorage(private val context: Context) {
 
     private val tileTapBehaviorKey = stringPreferencesKey("tile_tap_behavior")
     private val pulseEnabledKey = booleanPreferencesKey("pulse_enabled")
+    /**
+     * True once PULSE has handed everything back to stock for the CURRENT master-OFF period. Cleared when the
+     * master switch is turned on. Lets a service start while PULSE is already off stand down WITHOUT
+     * re-reverting (2026-11-14: every app open / reboot / update re-ran the hand-back, forcing the fan to
+     * Smart over a vendor-tile choice the user made while PULSE was off). Absent (upgrade) = not done: one
+     * hand-back, then never again until the next ON→OFF.
+     */
+    private val stockHandBackDoneKey = booleanPreferencesKey("stock_hand_back_done")
     private val applyLastProfileOnBootKey = booleanPreferencesKey("apply_last_profile_on_boot")
+    private val detailedLoggingKey = booleanPreferencesKey("detailed_logging_enabled")
     private val sleepProfileEnabledKey = booleanPreferencesKey("sleep_profile_enabled")
     private val sleepProfileIdKey = stringPreferencesKey("sleep_profile_id")
     private val quickSettingsTilePromptShownKey = booleanPreferencesKey("quick_settings_tile_prompt_shown")
     private val quickSettingsTileAddedKey = booleanPreferencesKey("quick_settings_tile_added")
     private val batteryOptPromptShownKey = booleanPreferencesKey("battery_opt_prompt_shown")
+    private val dualRefreshGlobalsMigratedKey = booleanPreferencesKey("dual_refresh_globals_migrated")
     private val themeIdKey = stringPreferencesKey("theme_id")
     private val colorSourceKey = stringPreferencesKey("color_source")
     private val accentColorKey = intPreferencesKey("accent_color")
@@ -63,9 +88,12 @@ class SettingsStorage(private val context: Context) {
     // AutoTDP per-app warm-start memory: package → (policy id → cap %). Policy ids are stringified
     // because JSON object keys must be strings.
     private val autoTdpCapsKey = stringPreferencesKey("auto_tdp_caps_json")
+    private val autoTdpKneesKey = stringPreferencesKey("autotdp_knees_json")
+    private val efficiencyBaselinesKey = stringPreferencesKey("efficiency_baselines_json")
 
     // In-game overlay (OSD) preferences.
     private val overlayEnabledKey = booleanPreferencesKey("overlay_enabled")
+    private val overlayProfiledOnlyKey = booleanPreferencesKey("overlay_profiled_apps_only")
     private val quickAccessEnabledKey = booleanPreferencesKey("quick_access_enabled")
     private val quickAccessShowHandleKey = booleanPreferencesKey("quick_access_show_handle")
     private val quickAccessComboKey = stringPreferencesKey("quick_access_combo")
@@ -73,6 +101,8 @@ class SettingsStorage(private val context: Context) {
     private val overlayPresetKey = stringPreferencesKey("overlay_preset")
     private val overlayElementsKey = stringPreferencesKey("overlay_elements")
     private val overlayOpacityKey = intPreferencesKey("overlay_opacity")
+    private val overlayScaleDetailedKey = intPreferencesKey("overlay_scale_detailed")
+    private val overlayScaleFullKey = intPreferencesKey("overlay_scale_full")
     private val overlayPosXKey = intPreferencesKey("overlay_pos_x")
     private val overlayPosYKey = intPreferencesKey("overlay_pos_y")
     private val fanCurveKey = stringPreferencesKey("fan_curve")
@@ -109,11 +139,13 @@ class SettingsStorage(private val context: Context) {
                 ?: TileInteractionBehavior.SHOW_DIALOG,
             pulseEnabled = preferences[pulseEnabledKey] ?: true,
             applyLastProfileOnBoot = preferences[applyLastProfileOnBootKey] ?: false,
+            detailedLoggingEnabled = preferences[detailedLoggingKey] ?: false,
             sleepProfileEnabled = preferences[sleepProfileEnabledKey] ?: false,
             sleepProfileId = preferences[sleepProfileIdKey],
             hasPromptedQuickSettingsTile = preferences[quickSettingsTilePromptShownKey] ?: false,
             isQuickSettingsTileAdded = preferences[quickSettingsTileAddedKey] ?: false,
             batteryOptPromptShown = preferences[batteryOptPromptShownKey] ?: false,
+            dualRefreshGlobalsMigrated = preferences[dualRefreshGlobalsMigratedKey] ?: false,
             powerTargetEnabled = preferences[powerTargetEnabledKey] ?: false,
             powerTargetPercent = preferences[powerTargetPercentKey] ?: 100,
             powerTargetCpuOnly = preferences[powerTargetCpuOnlyKey] ?: false,
@@ -129,6 +161,7 @@ class SettingsStorage(private val context: Context) {
             autoTdpAggressivePark = preferences[autoTdpAggressiveParkKey] ?: true,
             autoTdpBias = preferences[autoTdpBiasKey]?.let(::parseAutoTdpBias) ?: AutoTdpBias.EFFICIENT,
             overlayEnabled = preferences[overlayEnabledKey] ?: false,
+            overlayProfiledAppsOnly = preferences[overlayProfiledOnlyKey] ?: false,
             quickAccessEnabled = preferences[quickAccessEnabledKey] ?: false,
             quickAccessShowHandle = preferences[quickAccessShowHandleKey] ?: true,
             quickAccessCombo = preferences[quickAccessComboKey],
@@ -138,6 +171,8 @@ class SettingsStorage(private val context: Context) {
             overlayElements = preferences[overlayElementsKey]?.let(::parseOverlayElements)
                 ?: (preferences[overlayPresetKey]?.let(::parseOverlayPreset) ?: OverlayPreset.COMPACT).elements,
             overlayOpacity = preferences[overlayOpacityKey] ?: 90,
+            overlayScaleDetailed = OverlayScale.clamp(preferences[overlayScaleDetailedKey] ?: OverlayScale.DEFAULT),
+            overlayScaleFull = OverlayScale.clamp(preferences[overlayScaleFullKey] ?: OverlayScale.DEFAULT),
             overlayPosX = preferences[overlayPosXKey] ?: 24,
             overlayPosY = preferences[overlayPosYKey] ?: 48,
             rgbMode = preferences[rgbModeKey]?.let(::parseRgbMode) ?: RgbMode.OFF,
@@ -183,11 +218,27 @@ class SettingsStorage(private val context: Context) {
         runCatching { RgbStick.valueOf(raw) }.getOrDefault(RgbStick.BOTH)
 
     suspend fun persistPulseEnabled(enabled: Boolean) {
-        context.settingsDataStore.edit { preferences -> preferences[pulseEnabledKey] = enabled }
+        context.settingsDataStore.edit { preferences ->
+            preferences[pulseEnabledKey] = enabled
+            // Turning PULSE on starts a new managed period, so the next OFF must hand back again.
+            if (enabled) preferences[stockHandBackDoneKey] = false
+        }
+    }
+
+    /** Has the hand-back to stock already run for this master-OFF period? */
+    suspend fun stockHandBackDone(): Boolean =
+        context.settingsDataStore.data.first()[stockHandBackDoneKey] ?: false
+
+    suspend fun persistStockHandBackDone() {
+        context.settingsDataStore.edit { preferences -> preferences[stockHandBackDoneKey] = true }
     }
 
     suspend fun persistOverlayEnabled(enabled: Boolean) {
         context.settingsDataStore.edit { preferences -> preferences[overlayEnabledKey] = enabled }
+    }
+
+    suspend fun persistOverlayProfiledAppsOnly(enabled: Boolean) {
+        context.settingsDataStore.edit { preferences -> preferences[overlayProfiledOnlyKey] = enabled }
     }
 
     suspend fun persistQuickAccessEnabled(enabled: Boolean) {
@@ -256,6 +307,16 @@ class SettingsStorage(private val context: Context) {
         }
     }
 
+    /** The Detailed or Full overlay's size (Compact has none — ignored). */
+    suspend fun persistOverlayScale(preset: OverlayPreset, percent: Int) {
+        val key = when (preset) {
+            OverlayPreset.COMPACT -> return
+            OverlayPreset.DETAILED -> overlayScaleDetailedKey
+            OverlayPreset.FULL -> overlayScaleFullKey
+        }
+        context.settingsDataStore.edit { preferences -> preferences[key] = OverlayScale.clamp(percent) }
+    }
+
     suspend fun persistOverlayPosition(x: Int, y: Int) {
         context.settingsDataStore.edit { preferences ->
             preferences[overlayPosXKey] = x
@@ -272,6 +333,17 @@ class SettingsStorage(private val context: Context) {
     suspend fun persistAutoTdpDefaultEnabled(enabled: Boolean) {
         context.settingsDataStore.edit { preferences ->
             preferences[autoTdpDefaultKey] = enabled
+        }
+    }
+
+    /**
+     * The global mode in ONE write: AutoTDP on or off and, with it off, the tier ([tierLabel] null = keep the saved one).
+     * Two writes let everything that follows the settings see AutoTDP off over the OLD tier for a moment.
+     */
+    suspend fun persistGlobalMode(autoTdp: Boolean, tierLabel: String?) {
+        context.settingsDataStore.edit { preferences ->
+            preferences[autoTdpDefaultKey] = autoTdp
+            if (tierLabel != null) preferences[activeTierKey] = tierLabel
         }
     }
 
@@ -331,6 +403,73 @@ class SettingsStorage(private val context: Context) {
             }.orEmpty()
         }
 
+    /** The per-game efficiency baseline for [key] ([com.kei.pulse.model.EfficiencyBaseline.key] —
+     *  pkg|bias|target); a fresh empty baseline when none is stored yet. */
+    suspend fun loadEfficiencyBaseline(key: String): com.kei.pulse.model.EfficiencyBaseline {
+        val raw = context.settingsDataStore.data.first()[efficiencyBaselinesKey]
+            ?: return com.kei.pulse.model.EfficiencyBaseline()
+        val all = runCatching {
+            powerModelJson.decodeFromString<Map<String, com.kei.pulse.model.EfficiencyBaseline>>(raw)
+        }.getOrNull()
+        return all?.get(key) ?: com.kei.pulse.model.EfficiencyBaseline()
+    }
+
+    /** Persist the folded [baseline] for [key] (read-modify-write of the whole nested map). */
+    suspend fun persistEfficiencyBaseline(key: String, baseline: com.kei.pulse.model.EfficiencyBaseline) {
+        withContext(NonCancellable) {
+            context.settingsDataStore.edit { preferences ->
+                val current = preferences[efficiencyBaselinesKey]?.let { raw ->
+                    runCatching {
+                        powerModelJson.decodeFromString<Map<String, com.kei.pulse.model.EfficiencyBaseline>>(raw)
+                    }.getOrNull()
+                }.orEmpty().toMutableMap()
+                current[key] = baseline
+                preferences[efficiencyBaselinesKey] = powerModelJson.encodeToString(current)
+            }
+        }
+    }
+
+    /** B5: the remembered knee for [key] ([com.kei.pulse.model.KneeMemory.key]); null when none (or unreadable). */
+    suspend fun loadKneeMemory(key: String): com.kei.pulse.model.KneeMemory? {
+        val raw = context.settingsDataStore.data.first()[autoTdpKneesKey] ?: return null
+        return runCatching {
+            powerModelJson.decodeFromString<Map<String, com.kei.pulse.model.KneeMemory>>(raw)
+        }.getOrNull()?.get(key)
+    }
+
+    /** B5: remember [memory] under [key] (read-modify-write; the newest [com.kei.pulse.model.KneeMemory.MAX_KEYS] kept). */
+    suspend fun persistKneeMemory(key: String, memory: com.kei.pulse.model.KneeMemory) {
+        withContext(NonCancellable) {
+            context.settingsDataStore.edit { preferences ->
+                val current = preferences[autoTdpKneesKey]?.let { raw ->
+                    runCatching {
+                        powerModelJson.decodeFromString<Map<String, com.kei.pulse.model.KneeMemory>>(raw)
+                    }.getOrNull()
+                }.orEmpty()
+                preferences[autoTdpKneesKey] =
+                    powerModelJson.encodeToString(com.kei.pulse.model.KneeMemory.put(current, key, memory))
+            }
+        }
+    }
+
+    /** DEV-ONLY: drop every remembered knee whose key starts with [keyPrefix] (a test's poisoned memory). Returns how many. */
+    suspend fun forgetKneeMemory(keyPrefix: String): Int {
+        var dropped = 0
+        withContext(NonCancellable) {
+            context.settingsDataStore.edit { preferences ->
+                val current = preferences[autoTdpKneesKey]?.let { raw ->
+                    runCatching {
+                        powerModelJson.decodeFromString<Map<String, com.kei.pulse.model.KneeMemory>>(raw)
+                    }.getOrNull()
+                } ?: return@edit
+                val kept = current.filterKeys { !it.startsWith(keyPrefix) }
+                dropped = current.size - kept.size
+                preferences[autoTdpKneesKey] = powerModelJson.encodeToString(kept)
+            }
+        }
+        return dropped
+    }
+
     /** Remember [caps] (policy id → percent) as [pkg]'s AutoTDP warm-start point for next launch. */
     suspend fun persistAutoTdpCaps(pkg: String, caps: Map<Int, Int>) {
         withContext(NonCancellable) {
@@ -388,6 +527,45 @@ class SettingsStorage(private val context: Context) {
         }
     }
 
+    /**
+     * An AMBIENT tier change made OUTSIDE the ViewModel (the QS tile, the Quick Access bar's All-games
+     * mode): persist the tier label AND the side-control flags that tier implies, through the same tested
+     * resolver the in-app path uses ([com.kei.pulse.model.TierTransition]). Those paths used to write only
+     * the label, so the app later showed a Power Target / GPU-floor chip as set under a preset that had
+     * released it on the device (GitHub #26's class: UI says one thing, sysfs another).
+     *
+     * NOT for a per-app session apply — that is temporary and must leave the ambient flags alone, because
+     * the game-exit restore re-pins the device FROM them.
+     */
+    suspend fun persistAmbientTier(tier: com.kei.pulse.model.PowerTier) {
+        val current = settings.first()
+        val after = if (tier == com.kei.pulse.model.PowerTier.CUSTOM) {
+            com.kei.pulse.model.TierTransition.afterCustomRestore(customTuning.first())
+        } else {
+            com.kei.pulse.model.TierTransition.afterPreset(
+                com.kei.pulse.model.SideControlState(
+                    powerTargetEnabled = current.powerTargetEnabled,
+                    powerTargetPercent = current.powerTargetPercent,
+                    powerTargetCpuOnly = current.powerTargetCpuOnly,
+                    gpuLocked = current.gpuLocked,
+                    gpuFloorPercent = current.gpuFloorPercent,
+                    cpuFloorPercent = current.cpuFloorPercent,
+                    primeCoreBoostLimited = current.primeCoreBoostLimited,
+                ),
+            )
+        }
+        persistTuningState(
+            powerTargetEnabled = after.powerTargetEnabled,
+            powerTargetPercent = after.powerTargetPercent,
+            powerTargetCpuOnly = after.powerTargetCpuOnly,
+            gpuLocked = after.gpuLocked,
+            gpuFloorPercent = after.gpuFloorPercent,
+            cpuFloorPercent = after.cpuFloorPercent,
+            activeTierLabel = tier.label,
+            primeCoreBoostLimited = after.primeCoreBoostLimited,
+        )
+    }
+
     /** The fan mode PULSE holds globally (vs the system Fan tile). null clears it (PULSE releases the fan). */
     suspend fun persistManagedFanMode(mode: Int?) {
         context.settingsDataStore.edit { preferences ->
@@ -404,6 +582,12 @@ class SettingsStorage(private val context: Context) {
     suspend fun persistApplyLastProfileOnBoot(enabled: Boolean) {
         context.settingsDataStore.edit { preferences ->
             preferences[applyLastProfileOnBootKey] = enabled
+        }
+    }
+
+    suspend fun persistDetailedLogging(enabled: Boolean) {
+        context.settingsDataStore.edit { preferences ->
+            preferences[detailedLoggingKey] = enabled
         }
     }
 
@@ -443,6 +627,13 @@ class SettingsStorage(private val context: Context) {
     suspend fun persistBatteryOptPromptShown() {
         context.settingsDataStore.edit { preferences ->
             preferences[batteryOptPromptShownKey] = true
+        }
+    }
+
+    /** One-way latch: the one-time dual-display refresh-globals migration has run (never reset). */
+    suspend fun persistDualRefreshGlobalsMigrated() {
+        context.settingsDataStore.edit { preferences ->
+            preferences[dualRefreshGlobalsMigratedKey] = true
         }
     }
 

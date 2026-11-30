@@ -110,6 +110,10 @@ data class AutoTdpReadout(
     val learningPercent: Int = 0,
     /** True once the split is trusted (overlay shows "LRN ✓" instead of a percent). */
     val learned: Boolean = false,
+    /** Why the device is hot or over the mode's watt limit ([com.kei.pulse.model.AutoTdpNote]); null = nothing to say. */
+    val note: String? = null,
+    /** The session's bias ("Efficient"), for the 2.0 overlay footer; null = not known. Display only. */
+    val biasLabel: String? = null,
 )
 
 /** One CPU cluster's AutoTDP cap (percent of its max) and current clock (MHz, null if unknown). */
@@ -121,4 +125,35 @@ data class OverlayConfig(
     val opacityPercent: Int = 90,
     val locked: Boolean = true,
     val elements: Set<com.kei.pulse.model.OverlayElement> = com.kei.pulse.model.OverlayPreset.COMPACT.elements,
-)
+    /** Detailed's and Full's sizes (percent). Both travel together so the overlay's own LAYOUT tap draws the
+     *  next layout at ITS size at once, before the saved preset catches up. */
+    val scaleDetailed: Int = com.kei.pulse.model.OverlayScale.DEFAULT,
+    val scaleFull: Int = com.kei.pulse.model.OverlayScale.DEFAULT,
+) {
+    /** The size [preset] is drawn at (Compact: always 100). */
+    val scalePercent: Int get() = com.kei.pulse.model.OverlayScale.of(preset, scaleDetailed, scaleFull)
+
+    companion object {
+        /** The config the saved settings call for ([locked] is the service's session state, never persisted). */
+        fun fromSettings(settings: com.kei.pulse.model.AppSettings, locked: Boolean) = OverlayConfig(
+            settings.overlayPreset, settings.overlayOpacity, locked, settings.overlayElements,
+            settings.overlayScaleDetailed, settings.overlayScaleFull,
+        )
+    }
+}
+
+/**
+ * Keeps a SHOWING overlay in step with the saved settings (2026-11-14 field bug: a layout or item change in
+ * Settings or the Quick Access bar didn't reach the overlay until it was hidden and shown again — the config
+ * was only ever handed over at show time, the per-tick path pushed stats alone).
+ *
+ * Pushes on a SETTINGS CHANGE only — compared with the last config the service sent, never with the
+ * overlay's own state. That matters: tapping the overlay's layout button changes the overlay first and
+ * saves a beat later, and a per-tick push of the still-old settings would yank it back (the fan-chip
+ * flicker class). Once the tap is saved, the settings match what the overlay already shows. Pure + tested.
+ */
+object OverlayConfigSync {
+    /** The config to push now, or null when the settings haven't changed since [lastPushed]. */
+    fun toPush(lastPushed: OverlayConfig?, fromSettings: OverlayConfig): OverlayConfig? =
+        fromSettings.takeIf { it != lastPushed }
+}

@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Delete
@@ -31,23 +33,22 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.Switch
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.surfaceColorAtElevation
@@ -57,9 +58,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
@@ -67,19 +71,34 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.repeatOnLifecycle
 import com.kei.pulse.data.DisplayController
 import com.kei.pulse.data.GovernorOption
 import com.kei.pulse.data.TelemetrySnapshot
 import com.kei.pulse.model.AutoTdpBias
-import com.kei.pulse.model.PowerTier
-import com.kei.pulse.ui.theme.HudBackground
 import com.kei.pulse.model.CpuPolicyInfo
 import com.kei.pulse.model.PerformanceProfile
-import com.kei.pulse.model.ProfileStateResolver
+import com.kei.pulse.model.PowerTier
 import com.kei.pulse.model.ProfileSource
+import com.kei.pulse.model.ProfileStateResolver
 import com.kei.pulse.model.TunerState
+import com.kei.pulse.ui.theme.HudBackground
+import com.kei.pulse.ui.v2.CpuGpuCard
+import com.kei.pulse.ui.v2.FanCard
+import com.kei.pulse.ui.v2.LiveHeroCard
+import com.kei.pulse.ui.v2.ModeTiles
+import com.kei.pulse.ui.v2.NavDest
+import com.kei.pulse.ui.v2.PCard
+import com.kei.pulse.ui.v2.RgbCard
+import com.kei.pulse.ui.v2.ScrollMoreHint
+import com.kei.pulse.ui.v2.SectionTitle
+import com.kei.pulse.ui.v2.TuneHeader
+import com.kei.pulse.ui.v2.fadeBelow
+import com.kei.pulse.ui.v2.hasMoreBelow
+import com.kei.pulse.ui.v2.padScroll
 import kotlinx.coroutines.delay
 
 private const val NEW_PROFILE_DIALOG_ID = "__new_profile__"
@@ -99,6 +118,15 @@ fun MainTunerScreen(
     onStatusMessageShown: () -> Unit,
     onErrorMessageShown: () -> Unit,
     activeTier: PowerTier,
+    tierNotApplied: Boolean = false,
+    /** Something that needs Usage Access is on, and it isn't granted (see WatcherActivation.usageAccessMissing). */
+    usageAccessMissing: Boolean = false,
+    onGrantUsageAccess: () -> Unit = {},
+    /** The overlay or Quick Access bar is on without "Display over other apps" (WatcherActivation.overlayPermissionMissing). */
+    overlayPermissionMissing: Boolean = false,
+    onGrantOverlayPermission: () -> Unit = {},
+    /** PServer works but the SoC isn't one PULSE is tested on. */
+    untestedDevice: Boolean = false,
     fanMode: Int?,
     fanCurveEditor: FanCurveEditorBindings?,
     nativeDisplay: DisplayController.DisplaySpec?,
@@ -113,6 +141,7 @@ fun MainTunerScreen(
     gpuFloorPercent: Int,
     onSelectGovernor: (GovernorOption) -> Unit,
     onSelectRefreshRate: (Int) -> Unit,
+    refreshRateOptions: List<Int> = emptyList(),
     onSelectGpuFloor: (Int) -> Unit,
     cpuFloorPercent: Int,
     onSelectCpuFloor: (Int) -> Unit,
@@ -138,6 +167,22 @@ fun MainTunerScreen(
     onAutoTdpAggressiveParkChange: (Boolean) -> Unit,
     autoTdpBias: AutoTdpBias,
     onAutoTdpBiasChange: (AutoTdpBias) -> Unit,
+    // 2.0 shell + cards
+    onNavigate: (NavDest) -> Unit = {},
+    onLeaveAutoTdpForTier: (PowerTier) -> Unit = {},
+    appSettings: com.kei.pulse.model.AppSettings = com.kei.pulse.model.AppSettings(),
+    pulseEnabled: Boolean = true,
+    onPulseEnabledChange: (Boolean) -> Unit = {},
+    deviceLine: String? = null,
+    perGameCount: Int = 0,
+    batteryCapacityWh: Float = 0f,
+    /**
+     * The app frame's shared readings (MainActivity owns them so the rail battery shows on every page). Null =
+     * this screen polls [readTelemetry] itself (previews and tests).
+     */
+    live: com.kei.pulse.ui.v2.LiveTelemetry? = null,
+    readFanDutyPercent: suspend () -> Int? = { null },
+    onEditRgb: () -> Unit = {},
 ) {
     var dialogProfileId by remember { mutableStateOf<String?>(null) }
 
@@ -156,156 +201,262 @@ fun MainTunerScreen(
         }
     }
 
-    ScreenContainer(compactMode = false) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
-        ) {
-            Header(
-                state = state,
-                compactMode = false,
-                onOpenSettings = onOpenSettings,
+    // Live telemetry for the 2.0 hero, the CPU·GPU card and the RGB card, plus the two-minute power history for
+    // the trace: the app frame's shared poll (see LiveTelemetry).
+    val liveTelemetry = live ?: com.kei.pulse.ui.v2.rememberLiveTelemetry(readTelemetry, batteryCapacityWh)
+    val snap = liveTelemetry.snap
+    val drawHistory = liveTelemetry.drawHistory
+    // The fan poll runs only while this screen is visible (STARTED): with PULSE in Recents during a game it must
+    // not keep issuing root reads (a LaunchedEffect `delay` loop is not paused when the activity stops).
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    // The Fan page (the Fan card's Edit) shows in place of this page; Back, B or Done returns to Edit.
+    var fanPageOpen by rememberSaveable { mutableStateOf(false) }
+    val fanEditFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    var returnFocusToFan by remember { mutableStateOf(false) }
+    val closeFanPage = {
+        fanPageOpen = false
+        returnFocusToFan = true
+    }
+    androidx.activity.compose.BackHandler(enabled = fanPageOpen, onBack = closeFanPage)
+    var fanDuty by remember { mutableStateOf<Int?>(null) }
+    val currentFanPageOpen by rememberUpdatedState(fanPageOpen)
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (true) {
+                fanDuty = readFanDutyPercent()
+                // Faster while the Fan page is open: its curve's live marker shows this reading.
+                delay(if (currentFanPageOpen) 1_500 else 3_000)
+            }
+        }
+    }
+    // Kept across the Fan page, so Tune comes back where it was.
+    val tuneScroll = rememberScrollState()
+
+    // The page only: the rail and background around it are the app frame's (PulsePages).
+    Box(Modifier.fillMaxSize()) {
+        if (fanPageOpen) {
+            com.kei.pulse.ui.v2.FanPage(
+                mode = fanMode,
+                onSelectMode = onSelectFanMode,
+                editor = fanCurveEditor,
+                liveTempC = listOfNotNull(snap.cpuTempC, snap.gpuTempC).maxOrNull()?.takeIf { it > 0 },
+                liveDutyPercent = fanDuty,
+                onClose = closeFanPage,
             )
-
-            if (state.isLoading) {
-                LoadingClustersCard()
-            } else if (!state.isPServerAvailable) {
-                Text(
-                    text = "Your device is not compatible with this app",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            } else {
-                TelemetryHud(
-                    readTelemetry = readTelemetry,
-                    estimatedPeakW = estimatedPeakW,
-                )
-
-                // Names the whole page so it's clear these are the everywhere-defaults, distinct from the
-                // per-app overrides (Settings → Per-app profiles).
-                Column(
-                    modifier = Modifier.padding(start = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = "Global Profile",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = "Applies to every app unless a per-app profile overrides it.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                PulseSectionLabel("GLOBAL PERFORMANCE TIER")
-                AutoTdpModule(
-                    enabled = autoTdpEnabled,
-                    onEnabledChange = onAutoTdpEnabledChange,
-                    fpsTarget = autoTdpFpsTarget,
-                    fpsOptions = autoTdpFpsOptions,
-                    onFpsTargetChange = onAutoTdpFpsTargetChange,
-                    aggressivePark = autoTdpAggressivePark,
-                    onAggressiveParkChange = onAutoTdpAggressiveParkChange,
-                    bias = autoTdpBias,
-                    onBiasChange = onAutoTdpBiasChange,
-                    showWattCaps = autoTdpShowWattCaps,
-                )
-                TierSelector(active = activeTier, onSelect = onSelectTier, enabled = !autoTdpEnabled)
-
-                if (activeTier == PowerTier.CUSTOM && !autoTdpEnabled) {
-                    PowerTargetModule(
-                        enabled = powerTargetEnabled,
-                        percent = powerTargetPercent,
-                        cpuOnly = powerTargetCpuOnly,
-                        onEnabledChange = onPowerTargetEnabledChange,
-                        onPercentChange = onPowerTargetPercentChange,
-                        onCpuOnlyChange = onPowerTargetCpuOnlyChange,
-                    )
-                }
-
-                CurrentFrequenciesCard(state = state)
-
-                // AutoTDP manages the governor + clocks itself, but the fan stays user-configurable: a
-                // Custom fan set here keeps running (cascaded) during AutoTDP, otherwise Smart is used.
-                // Only the governor hides while AutoTDP is on.
-                FanModule(currentMode = fanMode, onSelect = onSelectFanMode, editor = fanCurveEditor)
-                if (!autoTdpEnabled) {
-                    GovernorModule(current = governor, onSelect = onSelectGovernor)
-                }
-
-                RefreshRateModule(current = refreshRate, onSelect = onSelectRefreshRate)
-
-                if (!autoTdpEnabled) {
-                    ResolutionModule(
-                        native = nativeDisplay,
-                        currentScale = resolutionScale,
-                        onSelect = onSelectResolution,
-                    )
-                }
-
-                if (activeTier == PowerTier.CUSTOM && !autoTdpEnabled) {
-                    PulseSectionLabel(
-                        when {
-                            powerTargetEnabled && !powerTargetCpuOnly -> "MANUAL CONTROL · LOCKED BY POWER TARGET"
-                            powerTargetEnabled && powerTargetCpuOnly -> "MANUAL CONTROL · CPU LOCKED · GPU FREE"
-                            else -> "MANUAL CONTROL · CPU + GPU"
-                        },
-                    )
-                    state.policies.forEach { policy ->
-                        val cardLocked = powerTargetEnabled && (!policy.isGpu || !powerTargetCpuOnly)
-                        val (clusterName, clusterCaption) = clusterRole(policy, state.policies)
-                        PolicyCard(
-                            policy = policy,
-                            clusterName = clusterName,
-                            clusterCaption = clusterCaption,
-                            selectedValue = state.currentValues[policy.id] ?: policy.currentMaxFreq,
-                            onValueChanged = { onSetPolicyValue(policy, it) },
-                            actualValue = state.actualValues[policy.id] ?: policy.currentMaxFreq,
-                            enabled = !cardLocked,
-                        )
-                        if (clusterName == "Prime" && !policy.isGpu) {
-                            PrimeBoostLimitRow(
-                                limited = primeCoreBoostLimited,
-                                onToggle = onTogglePrimeCoreBoostLimit,
-                            )
-                        }
-                    }
-                    Button(
-                        onClick = { onApplyCurrent(state) },
-                        enabled = !(powerTargetEnabled && !powerTargetCpuOnly),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Apply manual limits")
-                    }
-
-                    GpuFloorModule(
-                        currentPercent = gpuFloorPercent,
-                        locked = gpuLocked,
-                        onSelect = onSelectGpuFloor,
-                        onToggleLock = onToggleGpuLock,
-                    )
-
-                    CpuFloorModule(currentPercent = cpuFloorPercent, onSelect = onSelectCpuFloor)
-
-                    PulseSectionLabel("SAVED SETUPS")
-                    ProfileListSection(
-                        state = state,
-                        sleepProfileId = sleepProfileId,
-                        onApplyProfile = onApplyProfile,
-                        onOpenCreateProfile = { dialogProfileId = NEW_PROFILE_DIALOG_ID },
-                        onEditProfile = { dialogProfileId = it },
-                        onMoveProfile = onMoveProfile,
-                        onApplySelectedProfile = { onApplyCurrent(state) },
-                    )
+        } else {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val wide = maxWidth >= 860.dp
+            val tileColumns = if (maxWidth >= 600.dp) 5 else 3
+            LaunchedEffect(returnFocusToFan) {
+                if (returnFocusToFan) {
+                    runCatching { fanEditFocus.requestFocus() }
+                    returnFocusToFan = false
                 }
             }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .fadeBelow(tuneScroll.hasMoreBelow())
+                    .padScroll(tuneScroll)
+                    .verticalScroll(tuneScroll)
+                    .padding(horizontal = if (wide) 24.dp else 14.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                TuneHeader(
+                    deviceLine = deviceLine,
+                    perGameCount = perGameCount,
+                    onOpenGames = { onNavigate(NavDest.GAMES) },
+                    pulseEnabled = pulseEnabled,
+                    onPulseEnabledChange = onPulseEnabledChange,
+                )
+
+                if (usageAccessMissing) {
+                    NoticeCard(
+                        text = "PULSE needs Usage access to see which game is in front — per-game profiles, AutoTDP " +
+                            "and the overlay are paused until it's granted. Tap here to grant it.",
+                        onClick = onGrantUsageAccess,
+                    )
+                }
+                if (overlayPermissionMissing) {
+                    NoticeCard(
+                        text = "PULSE needs \"Display over other apps\" to show the in-game overlay and the Quick Access " +
+                            "bar — they can't appear until it's allowed. Tap here, pick PULSE in the list and allow it.",
+                        onClick = onGrantOverlayPermission,
+                    )
+                }
+                if (untestedDevice && !state.isLoading && state.isPServerAvailable) {
+                    NoticeCard(
+                        text = "PULSE hasn't been tested on this device. It's built for AYN, Retroid and AYANEO handhelds " +
+                            "(see the tested list in Settings → Diagnostics & About). Clock controls should work; " +
+                            "fan, lighting and frame-cap controls may not.",
+                        onClick = null,
+                    )
+                }
+                if (state.isLoading) {
+                    LoadingClustersCard()
+                } else if (!state.isPServerAvailable) {
+                    Text(
+                        text = "Your device is not compatible with this app",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                } else {
+                    val hero: @Composable () -> Unit = {
+                        LiveHeroCard(
+                            autoTdpOn = autoTdpEnabled,
+                            fpsTarget = autoTdpFpsTarget,
+                            fpsOptions = autoTdpFpsOptions,
+                            onFpsTargetChange = onAutoTdpFpsTargetChange,
+                            bias = autoTdpBias,
+                            onBiasChange = onAutoTdpBiasChange,
+                            showWattCaps = autoTdpShowWattCaps,
+                            aggressivePark = autoTdpAggressivePark,
+                            onAggressiveParkChange = onAutoTdpAggressiveParkChange,
+                            activeTier = activeTier,
+                            tierNotApplied = tierNotApplied,
+                            onReapplyTier = { onSelectTier(activeTier) },
+                            snap = snap,
+                            drawHistory = drawHistory,
+                            estimatedPeakW = estimatedPeakW,
+                        )
+                    }
+                    val modes: @Composable () -> Unit = {
+                        ModeTiles(
+                            autoTdpOn = autoTdpEnabled,
+                            activeTier = activeTier,
+                            onAutoTdp = { onAutoTdpEnabledChange(true) },
+                            onSelectTier = onSelectTier,
+                            onLeaveAutoTdpForTier = onLeaveAutoTdpForTier,
+                            columns = tileColumns,
+                        )
+                    }
+                    val side: @Composable () -> Unit = {
+                        CpuGpuCard(policies = state.policies, actualValues = state.actualValues, snap = snap)
+                        FanCard(
+                            mode = fanMode,
+                            customHold = fanCurveEditor?.smartEnabled,
+                            targetTempC = fanCurveEditor?.targetTempC ?: 0,
+                            bias = fanCurveEditor?.bias ?: 0,
+                            dutyPercent = fanDuty,
+                            // AutoTDP manages the governor + clocks itself, but the fan stays user-configurable: a
+                            // The fan mode set here applies during AutoTDP too (a Custom fan keeps running, cascaded).
+                            onEdit = { fanPageOpen = true },
+                            editFocus = fanEditFocus,
+                        )
+                        // Hidden where PULSE cannot drive the joystick lights (AYANEO — see DeviceLights).
+                        if (com.kei.pulse.model.DeviceLights.supported) RgbCard(settings = appSettings, snap = snap, onEdit = onEditRgb)
+                    }
+                    val details: @Composable () -> Unit = {
+                        if (activeTier == PowerTier.CUSTOM && !autoTdpEnabled) {
+                            PCard {
+                                PowerTargetModule(
+                                    enabled = powerTargetEnabled,
+                                    percent = powerTargetPercent,
+                                    cpuOnly = powerTargetCpuOnly,
+                                    onEnabledChange = onPowerTargetEnabledChange,
+                                    onPercentChange = onPowerTargetPercentChange,
+                                    onCpuOnlyChange = onPowerTargetCpuOnlyChange,
+                                )
+                            }
+                        }
+                        // AutoTDP owns the governor and the panel rate (it pins the panel to its maximum mode and
+                        // enforces the frame target with a per-app fps cap — see FpsEnforcementPlan), so those
+                        // controls hide while it is on rather than show a value the next game silently changes.
+                        if (!autoTdpEnabled) {
+                            PCard(spacing = 14.dp) {
+                                GovernorModule(current = governor, onSelect = onSelectGovernor)
+                                RefreshRateModule(current = refreshRate, onSelect = onSelectRefreshRate, options = refreshRateOptions)
+                                ResolutionModule(
+                                    native = nativeDisplay,
+                                    currentScale = resolutionScale,
+                                    onSelect = onSelectResolution,
+                                )
+                            }
+                        }
+                        if (activeTier == PowerTier.CUSTOM && !autoTdpEnabled) {
+                            PCard(spacing = 12.dp) {
+                                SectionTitle(
+                                    when {
+                                        powerTargetEnabled && !powerTargetCpuOnly -> "Manual control · locked by Power Target"
+                                        powerTargetEnabled && powerTargetCpuOnly -> "Manual control · CPU locked · GPU free"
+                                        else -> "Manual control · CPU + GPU"
+                                    },
+                                )
+                                state.policies.forEach { policy ->
+                                    val cardLocked = powerTargetEnabled && (!policy.isGpu || !powerTargetCpuOnly)
+                                    val (clusterName, clusterCaption) = clusterRole(policy, state.policies)
+                                    PolicyCard(
+                                        policy = policy,
+                                        clusterName = clusterName,
+                                        clusterCaption = clusterCaption,
+                                        selectedValue = state.currentValues[policy.id] ?: policy.currentMaxFreq,
+                                        onValueChanged = { onSetPolicyValue(policy, it) },
+                                        actualValue = state.actualValues[policy.id] ?: policy.currentMaxFreq,
+                                        enabled = !cardLocked,
+                                    )
+                                    if (clusterName == "Prime" && !policy.isGpu) {
+                                        PrimeBoostLimitRow(
+                                            limited = primeCoreBoostLimited,
+                                            onToggle = onTogglePrimeCoreBoostLimit,
+                                        )
+                                    }
+                                }
+                                Button(
+                                    onClick = { onApplyCurrent(state) },
+                                    enabled = !(powerTargetEnabled && !powerTargetCpuOnly),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Apply manual limits")
+                                }
+                                GpuFloorModule(
+                                    currentPercent = gpuFloorPercent,
+                                    locked = gpuLocked,
+                                    onSelect = onSelectGpuFloor,
+                                    onToggleLock = onToggleGpuLock,
+                                    gpu = state.policies.firstOrNull { it.isGpu },
+                                )
+                                CpuFloorModule(currentPercent = cpuFloorPercent, onSelect = onSelectCpuFloor)
+                            }
+                            PCard(spacing = 12.dp) {
+                                SectionTitle("Saved setups")
+                                ProfileListSection(
+                                    state = state,
+                                    sleepProfileId = sleepProfileId,
+                                    onApplyProfile = onApplyProfile,
+                                    onOpenCreateProfile = { dialogProfileId = NEW_PROFILE_DIALOG_ID },
+                                    onEditProfile = { dialogProfileId = it },
+                                    onMoveProfile = onMoveProfile,
+                                    onApplySelectedProfile = { onApplyCurrent(state) },
+                                )
+                            }
+                        }
+                    }
+                    if (wide) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.Top) {
+                            Column(Modifier.weight(1.62f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                hero()
+                                modes()
+                                details()
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                side()
+                            }
+                        }
+                    } else {
+                        hero()
+                        modes()
+                        side()
+                        details()
+                    }
+                }
+            }
+        
+            // "More below" (the power trace and the fan/RGB cards can sit under the fold on a handheld).
+            ScrollMoreHint(
+                more = tuneScroll.hasMoreBelow(),
+            )
+        }
         }
     }
 
@@ -354,87 +505,6 @@ fun MainTunerScreen(
 }
 
 @Composable
-fun CompactTunerScreen(
-    state: TunerState,
-    onPolicyValueChange: (CpuPolicyInfo, Int) -> Unit,
-    onApplyProfile: (PerformanceProfile) -> Unit,
-    onClearSelection: () -> Unit,
-    onApplyCurrent: (TunerState) -> Unit,
-    onDismissRequest: (() -> Unit)?,
-    onRefreshLiveValues: () -> Unit,
-    onOpenFullApp: (() -> Unit)? = null,
-) {
-    ScreenNotifications(
-        state = state,
-        onStatusMessageShown = {},
-        onErrorMessageShown = {},
-    )
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1_000)
-            onRefreshLiveValues()
-        }
-    }
-
-    ScreenContainer(compactMode = true) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Header(
-                state = state,
-                compactMode = true,
-                onOpenSettings = null,
-            )
-            if (state.isLoading) {
-                LoadingClustersCard()
-            } else {
-                ProfileChipSelector(
-                    state = state,
-                    onApplyProfile = onApplyProfile,
-                    onClearSelection = onClearSelection,
-                    onOpenFullApp = onOpenFullApp,
-                )
-                PolicyEditorSection(
-                    state = state,
-                    onPolicyValueChange = onPolicyValueChange,
-                    compactMode = true,
-                )
-            }
-
-            if (onDismissRequest != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    TextButton(
-                        onClick = onDismissRequest,
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(vertical = 14.dp),
-                    ) {
-                        Text("Cancel")
-                    }
-                    Button(
-                        onClick = {
-                            onApplyCurrent(state)
-                        },
-                        enabled = state.policies.isNotEmpty() && state.isPServerAvailable,
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(vertical = 14.dp),
-                    ) {
-                        Text("Apply")
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun LoadingClustersCard() {
     SectionCard(
         title = null,
@@ -476,135 +546,6 @@ private fun ScreenNotifications(
         state.errorMessage?.let {
             Toast.makeText(context, it, Toast.LENGTH_LONG).show()
             onErrorMessageShown()
-        }
-    }
-}
-
-@Composable
-private fun ScreenContainer(
-    compactMode: Boolean,
-    content: @Composable () -> Unit,
-) {
-    val colorScheme = MaterialTheme.colorScheme
-
-    if (compactMode) {
-        // Quick Settings tile dialog: dim scrim + bottom sheet card.
-        Box(modifier = Modifier.fillMaxSize().background(colorScheme.scrim.copy(alpha = 0.45f))) {
-            Card(
-                modifier = Modifier.align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
-                shape = RoundedCornerShape(30.dp, 30.dp, 24.dp, 24.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = colorScheme.surfaceColorAtElevation(4.dp),
-                ),
-            ) {
-                content()
-            }
-        }
-    } else {
-        // Full app: signature PULSE telemetry atmosphere behind transparent content.
-        HudBackground(modifier = Modifier.fillMaxSize()) {
-            Card(
-                modifier = Modifier.fillMaxSize(),
-                shape = RectangleShape,
-                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-            ) {
-                content()
-            }
-        }
-    }
-}
-
-@Composable
-private fun Header(
-    state: TunerState,
-    compactMode: Boolean,
-    onOpenSettings: (() -> Unit)?,
-) {
-    if (compactMode && state.statusMessage == null && state.errorMessage == null) return
-
-    Column(verticalArrangement = Arrangement.spacedBy(if (compactMode) 2.dp else 8.dp)) {
-        if (!compactMode) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "PUL",
-                            style = MaterialTheme.typography.displayMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "SE",
-                            style = MaterialTheme.typography.displayMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    Text(
-                        text = "CLUSTER · GPU FREQUENCY CONTROL",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    PServerStatusChip(isLinked = state.isPServerAvailable && state.policies.isNotEmpty())
-                }
-                onOpenSettings?.let { openSettings ->
-                    IconButton(onClick = openSettings) {
-                        Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = "Settings",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-        }
-
-        state.statusMessage?.let {
-            Text(
-                text = it,
-                color = MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        }
-        state.errorMessage?.let {
-            Text(
-                text = it,
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        }
-    }
-}
-
-@Composable
-private fun PServerStatusChip(isLinked: Boolean) {
-    val color = if (isLinked) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
-    Surface(
-        color = color.copy(alpha = 0.12f),
-        shape = RoundedCornerShape(999.dp),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .background(color, CircleShape),
-            )
-            Text(
-                text = if (isLinked) "PSERVER · LINKED · NO-ROOT" else "PSERVER UNAVAILABLE",
-                style = MaterialTheme.typography.labelSmall,
-                color = color,
-            )
         }
     }
 }
@@ -719,7 +660,7 @@ private fun ProfileListSection(
             ) {
                 Text(
                     text = state.selectedDisplayProfileName?.let { "Apply $it" }
-                        ?: "Select a profile to apply",
+                        ?: "Select a setup to apply",
                 )
             }
         }
@@ -802,7 +743,7 @@ private fun ProfileListRow(
                 if (isSleepProfile) {
                     Icon(
                         imageVector = Icons.Rounded.DarkMode,
-                        contentDescription = "Sleep profile",
+                        contentDescription = "Setup while asleep",
                         modifier = Modifier.size(16.dp),
                         tint = contentColor.copy(alpha = 0.78f),
                     )
@@ -900,105 +841,6 @@ private fun ValuePreviewChips(
 }
 
 @Composable
-private fun ProfileChipSelector(
-    state: TunerState,
-    onApplyProfile: (PerformanceProfile) -> Unit,
-    onClearSelection: () -> Unit,
-    onOpenFullApp: (() -> Unit)?,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(
-            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            state.displayProfiles.forEach { profile ->
-                ProfileSelectorChip(
-                    label = profile.name,
-                    isApplied = profile.id == state.activeDisplayProfileId,
-                    isSelected = profile.id == state.selectedDisplayProfileId,
-                    onClick = { onApplyProfile(profile) },
-                )
-            }
-            if (state.isManualSelection) {
-                ProfileSelectorChip(
-                    label = "Manual",
-                    isApplied = false,
-                    isSelected = true,
-                    onClick = onClearSelection,
-                )
-            }
-        }
-        onOpenFullApp?.let { openFullApp ->
-            CompositionLocalProvider(
-                LocalMinimumInteractiveComponentSize provides Dp.Unspecified,
-            ) {
-                IconButton(
-                    onClick = openFullApp,
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Settings,
-                        contentDescription = "Open full app",
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ProfileSelectorChip(
-    label: String,
-    isApplied: Boolean,
-    isSelected: Boolean,
-    onClick: () -> Unit,
-) {
-    AssistChip(
-        onClick = onClick,
-        colors = when {
-            isApplied -> AssistChipDefaults.assistChipColors(
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                labelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            )
-            else -> AssistChipDefaults.assistChipColors()
-        },
-        border = when {
-            isApplied -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
-            isSelected -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
-            else -> null
-        },
-        label = { Text(label) },
-    )
-}
-
-@Composable
-private fun PolicyEditorSection(
-    state: TunerState,
-    onPolicyValueChange: (CpuPolicyInfo, Int) -> Unit,
-    compactMode: Boolean,
-) {
-    if (state.policies.isEmpty()) {
-        EmptyState(state)
-        return
-    }
-
-    state.policies.forEach { policy ->
-        PolicyCard(
-            policy = policy,
-            selectedValue = state.currentValues[policy.id] ?: policy.currentMaxFreq,
-            actualValue = state.actualValues[policy.id] ?: policy.currentMaxFreq,
-            onValueChanged = { onPolicyValueChange(policy, it) },
-            compactMode = compactMode,
-        )
-    }
-}
-
-@Composable
 private fun ProfileEditorDialog(
     baseState: TunerState,
     profile: PerformanceProfile?,
@@ -1042,12 +884,11 @@ private fun ProfileEditorDialog(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 if (!manualMode) {
-                    OutlinedTextField(
+                    com.kei.pulse.ui.v2.PadTextField(
                         value = profileName,
                         onValueChange = { profileName = it },
                         modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("Profile name") },
+                        label = { Text("Setup name") },
                     )
                 }
                 baseState.policies.forEach { policy ->
@@ -1088,7 +929,7 @@ private fun ProfileEditorDialog(
                             ) {
                                 Icon(
                                     Icons.Rounded.Delete,
-                                    contentDescription = "Delete profile",
+                                    contentDescription = "Delete setup",
                                     tint = MaterialTheme.colorScheme.error,
                                 )
                             }
@@ -1115,8 +956,8 @@ private fun ProfileEditorDialog(
     if (showDeleteConfirmation) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirmation = false },
-            title = { Text("Delete profile?") },
-            text = { Text("This profile will be removed until you reset profiles to default.") },
+            title = { Text("Delete setup?") },
+            text = { Text("This setup is deleted for good.") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -1168,7 +1009,7 @@ private fun PrimeBoostLimitRow(limited: Boolean, onToggle: (Boolean) -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Switch(checked = limited, onCheckedChange = onToggle)
+        com.kei.pulse.ui.v2.PulseSwitch(checked = limited, onCheckedChange = onToggle)
     }
 }
 
@@ -1311,18 +1152,21 @@ private fun PolicyCard(
 @Composable
 private fun SectionCard(
     title: String?,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    @Suppress("UNUSED_PARAMETER") containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
     content: @Composable () -> Unit,
 ) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = containerColor),
-        shape = RoundedCornerShape(24.dp),
-        modifier = Modifier.fillMaxWidth(),
+    // 2.0: an inset panel inside the theme's cards (well fill, hairline, the control shape).
+    val st = com.kei.pulse.ui.theme.LocalPulseStyle.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(st.controlShape)
+            .background(st.well.copy(alpha = 0.55f))
+            .border(1.dp, st.hairline, st.controlShape)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
+        CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides st.ink) {
             title?.let {
                 Text(
                     text = it,
@@ -1350,4 +1194,33 @@ internal fun formatFrequency(valueKhz: Int, boosted: Boolean = false): String {
         else -> "$valueKhz kHz"
     }
     return if (boosted) "$base+" else base
+}
+
+/** A full-width notice on the main screen; tappable when [onClick] is given. */
+@Composable
+private fun NoticeCard(text: String, onClick: (() -> Unit)?) {
+    val st = com.kei.pulse.ui.theme.LocalPulseStyle.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(st.controlShape)
+            .background(st.warn.copy(alpha = 0.10f))
+            .border(1.dp, st.warn.copy(alpha = 0.45f), st.controlShape)
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        androidx.compose.material3.Icon(
+            androidx.compose.material.icons.Icons.Rounded.WarningAmber,
+            contentDescription = null,
+            tint = st.warn,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = text,
+            style = com.kei.pulse.ui.v2.bodyStyle(13.sp, st.ink),
+            modifier = Modifier.weight(1f),
+        )
+    }
 }

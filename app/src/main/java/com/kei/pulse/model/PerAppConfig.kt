@@ -77,41 +77,54 @@ data class PerAppConfig(
          */
         const val AUTO_OFF_BINDING = "auto:off"
 
-        /**
-         * AutoTDP FPS-target chips for a **Game-Mode-cap** device (Odin 3): 30/60/120 are hard-capped at
-         * 120 Hz (they divide 120 cleanly). **90 and 40 are intentionally omitted** — the Odin panel is
-         * 60/120 only (no 90 Hz or 40 Hz mode), and Android floors a 90 fps-cap to 60 and a 40 to 30 (the
-         * nearest clean divisor of 120), confirmed on-device via `frameRateOverride`. So a "90" would silently
-         * be 60 — misleading — and there's no panel mode to fall back to. Offer only the rates this panel can
-         * actually pace.
-         */
-        val FPS_TARGET_OPTIONS = listOf(30, 60, 120)
-
-        /**
-         * AutoTDP FPS-target chips for **refresh-rate-only** devices (8 Gen 2 — Thor / RP6) where the Game
-         * Mode fps cap isn't honored: the target IS the panel refresh rate, so only real panel rates are offered.
-         */
-        val FPS_TARGET_OPTIONS_REFRESH = listOf(60, 90, 120)
+        // The old hardcoded FPS_TARGET_OPTIONS / FPS_TARGET_OPTIONS_REFRESH lists are GONE (2026-07-24).
+        // Both were per-device guesses that turned out wrong in both directions — the "40 floors to 30 on
+        // the Odin" claim was a panel-60 artifact, and the RP6's "90 via refresh" described a panel mode
+        // that does not exist. The grid is now derived from the live panel by [FpsEnforcementPlan]; see
+        // [fpsTargetsFor]. Do not reintroduce a literal target list.
 
         const val DEFAULT_FPS_TARGET = 60
 
-        /** True for the SoC whose firmware honors the Game Mode fps cap (Odin 3); others use the refresh path.
-         *  Delegates to the [DeviceProfiles] invariants table (single source for per-device facts). */
-        fun isGameModeCapSoc(soc: String?): Boolean = DeviceProfiles.forSoc(soc).honorsGameModeFpsCap
+        // `isGameModeCapSoc(soc)` is GONE (2026-07-24) along with its backing
+        // `DeviceProfile.honorsGameModeFpsCap`. It meant "only this device can cap at all", which was never
+        // true — Android 13 caps too, via different syntax. Which commands a device speaks is
+        // [DeviceProfile.capMechanism]; whether a cap is sent is [FpsEnforcementPlan]. Keeping a second,
+        // coarser copy of that fact is precisely how the RP6 ended up unable to cap anything.
 
-        /** The AutoTDP FPS-target options available for this device's [soc] (from [DeviceProfiles]). */
-        fun fpsTargetsFor(soc: String?): List<Int> = DeviceProfiles.forSoc(soc).fpsTargetOptions
+        // `DUAL_INTERNAL_FPS_TARGETS = listOf(60)` is GONE (2026-07-24). The Thor's 60-only clamp rested on
+        // two beliefs, both since disproven on hardware: that its only enforcement was the panel rate (it
+        // frame-caps fine — 30/40/60 all paced), and that the refresh path worked (it did not; with the
+        // vendor tile at 120 the panel ignored PULSE's 60 request and the game ran at 119.6 fps while
+        // AutoTDP reported tgt=60). The bound is now the tile CEILING via
+        // `RefreshRateController.effectivePanelRates()` — the Thor still never gets a global write, and
+        // when the tile sits at 60 the derived grid narrows to {30,60} on its own.
 
         /**
-         * Whether to enforce [target] via the **Game Mode fps cap** (panel held at [maxRefresh]) instead of
-         * the refresh-rate path. The cap only frame-paces cleanly when the target **evenly divides** the
-         * panel's max refresh — on a 120 Hz panel 30/60/120 cap fine, but Android FLOORS a non-divisor to the
-         * nearest divisor (90 → 60, confirmed on the Odin via `frameRateOverride=60`), and the Odin panel has
-         * no other mode to fall back to. So only divisor targets are offered/used on the Odin. Refresh-rate-
-         * only SoCs (Thor/RP6 — firmware doesn't honor the cap) always take the refresh path.
+         * The AutoTDP FPS-target options for this device — the SINGLE source behind both surfaces (the main
+         * page's global chips via `TunerViewModel.autoTdpFpsOptions` and the Quick Access bar's "Frame
+         * target" row), so the two can never drift.
+         *
+         * The grid is DERIVED from the panel by [FpsEnforcementPlan.offeredTargets] (the divisor law)
+         * rather than read from a per-device table — the table is the field that carried the RP6's phantom
+         * 90 Hz for months. [panelRates] must be `RefreshRateController.effectivePanelRates()`, which
+         * already narrows the list to what the hardware can actually reach (on the Thor, to the vendor
+         * tile's ceiling); empty falls back to the profile's conservative rows.
+         *
+         * **The Thor's `DUAL_INTERNAL_FPS_TARGETS` 60-only clamp is GONE (2026-07-24).** It existed because
+         * the only enforcement believed available there was the panel rate, and >60 needed the Screen-2-
+         * wedging global write. Both halves turned out wrong: the Thor frame-caps correctly (30/40/60 all
+         * paced, hardware-measured), and its refresh path did not work at all whenever the vendor tile sat
+         * above the target — it was observed holding `tgt=60` while the game ran at 119.6 fps, because the
+         * tile's `min_refresh_rate=120` outvoted PULSE's per-display request. The tile ceiling now bounds
+         * the grid instead, which is both honest and strictly safer: PULSE still never writes a global.
          */
-        fun useGameModeCap(soc: String?, target: Int, maxRefresh: Int): Boolean =
-            isGameModeCapSoc(soc) && target > 0 && maxRefresh % target == 0
+        fun fpsTargetsFor(soc: String?, panelRates: List<Int> = emptyList()): List<Int> =
+            FpsEnforcementPlan.offeredTargets(DeviceProfiles.forSoc(soc), panelRates)
+
+        // `useGameModeCap(soc, target, maxRefresh)` is GONE (2026-07-24). It hardcoded the panel max as
+        // `RefreshRateController.RATES.max()` (always 120, whatever the real panel was) and gated the cap on
+        // the SoC, which is what left the RP6 unable to cap anything. Its divisor insight survives — as the
+        // law in [FpsEnforcementPlan], applied to the panel PULSE actually read.
 
         /** Snap [target] to a valid entry in [options]: legacy Max(0) → the highest rate; else the nearest. */
         fun snapFpsTarget(target: Int, options: List<Int>): Int = when {
@@ -149,4 +162,42 @@ data class PerAppRestoreState(
     val refreshRateHz: Int? = null,
     /** CPU governor to restore (captured before AutoTDP forced Balanced); null = leave alone. */
     val governor: String? = null,
-)
+    /**
+     * Set when the user picked a GLOBAL tier while this game was bound (Quick Access "All games"): leaving
+     * the game must land on THAT tier, applied the way a tier is applied (its caps, reset semantics and
+     * governor), not on the pre-game capture. [PowerTier] enum name; null = restore the capture as before.
+     */
+    val reapplyTier: String? = null,
+    /**
+     * Single-panel only: `peak_refresh_rate` had NEVER been set before the session (a factory-fresh unit that
+     * never touched the vendor refresh setting). PULSE's own 120/120 write must then be DELETED on exit —
+     * there is no captured rate to put back, and skipping the restore left the panel pinned for good
+     * (C4, 2026-11-14 audit). Old snapshots decode as false.
+     */
+    val refreshWasUnset: Boolean = false,
+) {
+    /** The refresh rate the chain logic sees: the captured rate, [RefreshRatePlan.UNSET_HZ] for "was unset". */
+    val capturedRefreshOrUnset: Int? get() = refreshRateHz ?: if (refreshWasUnset) RefreshRatePlan.UNSET_HZ else null
+
+    /** The tier to re-apply on exit instead of the captured values, if the user changed it mid-game. */
+    val reapplyTierOrNull: PowerTier? get() = reapplyTier?.let { name -> PowerTier.entries.firstOrNull { it.name == name } }
+
+    /**
+     * The snapshot after the user picks [tier] as the global default mid-game. Before this, the exit restore
+     * re-wrote the PRE-GAME tier label and caps, silently undoing the pick (a per-app game kept its profile
+     * and the global change was lost on exit; a game on the global AutoTDP default had the tier applied, then
+     * reverted on exit). The captured fan and refresh are KEPT — a tier sets neither — and the captured
+     * governor is dropped because re-applying the tier sets its own (and the restore-verify must not demand
+     * the old one).
+     */
+    fun retargetedTo(tier: PowerTier): PerAppRestoreState =
+        copy(reapplyTier = tier.name, activeTierLabel = tier.label, governor = null)
+
+    /**
+     * The snapshot after the user picks AutoTDP as the global mode mid-game: AutoTDP leaves the clocks open between
+     * games, so leaving this one must land on [openClocks], not on the caps of the tier that was set when it started
+     * (or of one picked since, [reapplyTier]). The tier label stays: it is the one AutoTDP hands back to when it is
+     * switched off.
+     */
+    fun retargetedToOpenClocks(openClocks: Map<Int, Int>): PerAppRestoreState = copy(values = openClocks, reapplyTier = null)
+}

@@ -102,12 +102,25 @@ data class AppSettings(
      */
     val pulseEnabled: Boolean = true,
     val applyLastProfileOnBoot: Boolean = false,
+    /**
+     * Detailed logging: when ON, PULSE writes a durable per-session performance log to app storage (async,
+     * off the hot path) that can be pulled for debugging. Default OFF — costs a little storage + battery
+     * while on, and captures nothing until enabled. Non-lifecycle (does NOT gate the watcher service).
+     */
+    val detailedLoggingEnabled: Boolean = false,
     val sleepProfileEnabled: Boolean = false,
     val sleepProfileId: String? = null,
     val hasPromptedQuickSettingsTile: Boolean = false,
     val isQuickSettingsTileAdded: Boolean = false,
     /** True once we've shown the "ignore battery optimization so PULSE keeps running" system prompt (ask once). */
     val batteryOptPromptShown: Boolean = false,
+    /**
+     * True once the ONE-TIME dual-display refresh migration ran (the Thor Screen-2 fix): deletes the
+     * global peak/min_refresh_rate residue pre-1.19.7 builds wrote per-target. Exactly once per install —
+     * every later global change would re-roll the Screen-2 policy-recompute dice (the freeze/wedge class)
+     * and stomp a vendor-tile choice, so once set the globals are never touched again.
+     */
+    val dualRefreshGlobalsMigrated: Boolean = false,
     val powerTargetEnabled: Boolean = false,
     val powerTargetPercent: Int = 100,
     val powerTargetCpuOnly: Boolean = false,
@@ -134,6 +147,13 @@ data class AppSettings(
     // In-game overlay (OSD). Position is a TOP|START pixel offset; opacity is a 40–100 percent.
     val overlayEnabled: Boolean = false,
     /**
+     * Show the overlay ONLY over apps that have a per-app profile. Default false = over every app (the
+     * standalone-overlay behavior since 1.19.0). Two field reports (GitHub #14, #20) read the overlay over
+     * an unprofiled app such as a browser as a bug — the Settings copy even promised "apps you've
+     * configured" — so the scope is now the user's choice instead of an undocumented default.
+     */
+    val overlayProfiledAppsOnly: Boolean = false,
+    /**
      * Quick Access Bar (EXPERIMENTAL, default OFF). A right-docked in-game panel to swap PULSE settings
      * live, à la the Steam Deck Quick Access menu. Opt-in only — nothing shows unless this is on.
      */
@@ -151,6 +171,10 @@ data class AppSettings(
     val quickAccessPerGameScope: Boolean = true,
     val overlayPreset: OverlayPreset = OverlayPreset.COMPACT,
     val overlayOpacity: Int = 90,
+    /** Size of the Detailed overlay, percent of its designed size ([OverlayScale]). */
+    val overlayScaleDetailed: Int = OverlayScale.DEFAULT,
+    /** Size of the Full overlay, percent of its designed size ([OverlayScale]). */
+    val overlayScaleFull: Int = OverlayScale.DEFAULT,
     val overlayPosX: Int = 24,
     val overlayPosY: Int = 48,
     /** Which items the overlay shows (independent of the layout preset). Defaults to the Compact bundle. */

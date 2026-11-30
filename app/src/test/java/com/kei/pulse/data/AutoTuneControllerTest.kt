@@ -39,7 +39,8 @@ class AutoTuneControllerTest {
         cpuPeak: Int? = null,
         cpuCorePeak: Int? = null,
         worstFrameMs: Float? = null,
-    ) = step(policies, fps, jank, drawW, cpuTemp, gpuTemp, cpuBusy, gpuBusy, cpuPeak, cpuCorePeak, worstFrameMs)
+        fpsIsHeld: Boolean = false,
+    ) = step(policies, fps, jank, drawW, cpuTemp, gpuTemp, cpuBusy, gpuBusy, cpuPeak, cpuCorePeak, worstFrameMs, fpsIsHeld)
 
     @Test
     fun steadyGateHoldsThenTrimsAboveTarget() {
@@ -229,6 +230,13 @@ class AutoTuneControllerTest {
         assertEquals(1.9f, e.nearFrac, 0f); assertEquals(1.6f, b.nearFrac, 0f); assertEquals(1.3f, s.nearFrac, 0f)
         assertEquals(2.2f, e.overFrac, 0f); assertEquals(1.9f, b.overFrac, 0f); assertEquals(1.6f, s.overFrac, 0f)
         assertEquals(3, e.confirm); assertEquals(2, b.confirm); assertEquals(2, s.confirm)
+        // B4 late-frame rail: the smoothness knobs are the SAME for every bias (each must match stock smoothness —
+        // user decision 2026-11-21); the biases differ by the margin kept above a learned knee.
+        listOf(e, b, s).forEach {
+            assertEquals(0.8f, it.lateBudget, 0f); assertEquals(0.5f, it.lateAlpha, 0f); assertEquals(1, it.lateConfirm)
+        }
+        assertEquals(2, e.lateMarginSteps); assertEquals(3, b.lateMarginSteps); assertEquals(4, s.lateMarginSteps)
+        assertEquals(62, e.headroomBusy); assertEquals(60, b.headroomBusy); assertEquals(55, s.headroomBusy)
 
         // --- The invariant (intent): protectiveness rises EFFICIENT → BALANCED → SMOOTH. ---
         // More headroom (ASCENDING): watts, thermal ceiling, gate reaction speed (alpha).
@@ -239,6 +247,8 @@ class AutoTuneControllerTest {
         assertTrue("nearFrac desc", e.nearFrac > b.nearFrac && b.nearFrac > s.nearFrac)
         assertTrue("overFrac desc", e.overFrac > b.overFrac && b.overFrac > s.overFrac)
         assertTrue("confirm non-increasing", e.confirm >= b.confirm && b.confirm >= s.confirm)
+        assertTrue("lateMarginSteps asc", e.lateMarginSteps < b.lateMarginSteps && b.lateMarginSteps < s.lateMarginSteps)
+        assertTrue("headroomBusy desc", e.headroomBusy > b.headroomBusy && b.headroomBusy > s.headroomBusy)
         // Within each bias the suppress-harvest band sits below the pre-raise trigger.
         listOf(e, b, s).forEach { assertTrue("nearFrac < overFrac for $it", it.nearFrac < it.overFrac) }
 
@@ -684,6 +694,24 @@ class AutoTuneControllerTest {
     }
 
     @Test
+    fun withOnlyOneCpuClusterKnownNothingIsEverParked() {
+        // 2026-11-15, Odin 3 Portal: the cluster list was loaded while the real prime (cores 6-7) was offline, so
+        // only policy 0 (cores 0-5) was known — "the prime" became policy 0 and AutoTDP parked cores 1-5, leaving
+        // Wreckfest on cpu0 (18.5 fps, a core at 97 %). One CPU cluster = no distinct prime = never park.
+        val events = mutableListOf<Pair<List<Int>, Boolean>>()
+        val c = AutoTuneController(
+            writeCaps = { _, _ -> },
+            releaseCaps = { _ -> },
+            setCoresOnline = { cores, online -> events += cores to online },
+        ).apply { targetFps = 60; aggressivePark = true }
+        val little = cpu(0, 3_532_800).copy(cpuIds = listOf(0, 1, 2, 3, 4, 5))
+        val onlyLittle = listOf(little, gpu)
+        repeat(60) { c.step(onlyLittle, 70f, 0, 5f, 50, 50, null, null, null, null, null, false) }
+        assertFalse("never offlines the only cluster's cores", events.any { !it.second })
+        assertFalse("never reports parked", c.isPrimeParked)
+    }
+
+    @Test
     fun parkedPrimeIsReonlinedTheInstantRenderingStops() {
         // THE core regression test for the stranded-cores bug: if the prime is parked and rendering then
         // stops (fps→null, e.g. an in-emulator game switch / load / pause), the not-rendering early return
@@ -954,4 +982,41 @@ class AutoTuneControllerTest {
         supportedFrequencies = listOf(200_000, 800_000),
         cpuIds = listOf(0),
     )
+
+    // --- the freeze-mask fix (ported 2026-11-14 from the parked 1.20-dev tree) ---
+
+    @Test
+    fun aHeldFpsSampleWhileParkedUnparksImmediately() {
+        // At freeze onset the fps reader serves its HELD last-good sample for up to 4 s — the numbers look
+        // healthy exactly when the game may have stopped presenting. While parked, one held tick must unpark
+        // NOW (the safe direction) instead of riding the hold window out with the prime offline.
+        val events = mutableListOf<Pair<List<Int>, Boolean>>()
+        val c = AutoTuneController(
+            writeCaps = { _, _ -> },
+            releaseCaps = { _ -> },
+            setCoresOnline = { cores, online -> events += cores to online },
+        ).apply { targetFps = 60; aggressivePark = true }
+        repeat(40) { c.feed(70f, drawW = 5f) } // fresh healthy render => trims to floor, then parks
+        assertTrue("prime cores offlined", events.contains(listOf(prime.id) to false))
+        assertTrue("parked flag set", c.isPrimeParked)
+        events.clear()
+        c.feed(70f, drawW = 5f, fpsIsHeld = true) // same healthy-looking fps, but the reader's HELD sample
+        assertTrue("held sample re-onlined the prime", events.contains(listOf(prime.id) to true))
+        assertFalse("no longer parked", c.isPrimeParked)
+    }
+
+    @Test
+    fun heldFpsSamplesNeverEarnAPark() {
+        // Park eligibility must be earned on FRESH frames only — a stall window serving held samples
+        // (healthy-looking numbers, nothing actually presenting) can never step toward offlining cores.
+        val events = mutableListOf<Pair<List<Int>, Boolean>>()
+        val c = AutoTuneController(
+            writeCaps = { _, _ -> },
+            releaseCaps = { _ -> },
+            setCoresOnline = { cores, online -> events += cores to online },
+        ).apply { targetFps = 60; aggressivePark = true }
+        repeat(40) { c.feed(70f, drawW = 5f, fpsIsHeld = true) }
+        assertFalse("held ticks never parked the prime", c.isPrimeParked)
+        assertFalse("no offline write ever issued", events.contains(listOf(prime.id) to false))
+    }
 }

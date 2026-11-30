@@ -1,6 +1,7 @@
 package com.kei.pulse.data
 
 import com.kei.pulse.model.AutoTdpBias
+import com.kei.pulse.model.ControllerRail
 import com.kei.pulse.model.CpuPolicyInfo
 
 /**
@@ -9,8 +10,11 @@ import com.kei.pulse.model.CpuPolicyInfo
  * [AutoTdpReplay]). This is the test-side half of the replay harness — the device emits the capture
  * (`ForegroundAppMonitorService.logAutoTdp`, `AUTO_DEBUG`), this turns it back into structured ticks.
  *
- * Two line kinds are consumed; everything else (logcat noise, `PERFLOCK-PROBE`, the periodic `mn/mx`
- * read-back text, blanks) is ignored:
+ * Only `PulseAutoTdp`-tagged lines are considered at all — a capture may be the whole-board durable
+ * session log, whose OTHER records also carry `tgt=`/`act=` tokens (`PulseSnap` does) and would parse as
+ * pseudo-ticks (neutral snaps read fps=-1.0 ⇒ fake not-rendering resets between every real tick).
+ * Within the tag, two line kinds are consumed; everything else (logcat noise, `PERFLOCK-PROBE`, the
+ * periodic `mn/mx` read-back text, blanks) is ignored:
  *  - the one-shot **`AUTOTDP-SESSION`** header — session config the per-tick line can't carry
  *    (`tgt`, `bias`, the Odin `wattCap` gate) plus the static cluster layout (`policies`);
  *  - each per-tick line (`tgt=… act=…`) — the 10 `step()` input scalars + the recorded action/caps.
@@ -40,6 +44,8 @@ object AutoTdpLogParser {
         val cpuCorePeak: Int?,
         val recordedAction: String,
         val recordedCaps: Map<Int, Int>,
+        /** `late` — late presents in the step's 2 s window (B1); null when unknown (-1) or absent (older captures). */
+        val late: Int? = null,
     )
 
     /** Session-scoped config the per-tick line can't carry; needed to configure the replay controller. */
@@ -48,10 +54,15 @@ object AutoTdpLogParser {
         val bias: AutoTdpBias,
         val wattCapAndSettle: Boolean,
         val policies: List<CpuPolicyInfo>,
+        /** `rails=` (2026-11-21+): the controller rails the session ran; absent in older captures = none. */
+        val rails: Set<ControllerRail> = emptySet(),
+        /** `maxw=`: the CPU clusters whose max AutoTDP wrote; absent = derive it like the device does. */
+        val maxWriteIds: Set<Int>? = null,
     )
 
     data class ParsedCapture(val header: SessionHeader?, val ticks: List<TickRecord>)
 
+    private const val TAG_MARKER = "PulseAutoTdp"
     private val KV = Regex("""([A-Za-z]+)=(\S+)""")
     private val CAPS = Regex("""caps%\[([^\]]*)\]""")
 
@@ -60,9 +71,10 @@ object AutoTdpLogParser {
         val ticks = mutableListOf<TickRecord>()
         text.lineSequence().forEach { line ->
             when {
+                TAG_MARKER !in line -> Unit // non-AutoTDP records (e.g. PulseSnap carries tgt= AND act=)
                 "AUTOTDP-SESSION" in line -> header = parseHeader(line)
                 "tgt=" in line && "act=" in line -> parseTick(line)?.let(ticks::add)
-                else -> Unit // ignore logcat noise / PERFLOCK-PROBE / mn-mx text / blanks
+                else -> Unit // ignore FRAME-CAP / PERFLOCK-PROBE / mn-mx text / blanks
             }
         }
         return ParsedCapture(header, ticks)
@@ -75,6 +87,8 @@ object AutoTdpLogParser {
             bias = kv["bias"]?.let { runCatching { AutoTdpBias.valueOf(it) }.getOrNull() } ?: AutoTdpBias.EFFICIENT,
             wattCapAndSettle = (int(kv["wattCap"]) ?: 1) != 0,
             policies = parsePolicies(kv["policies"]),
+            rails = ControllerRail.parseList(kv["rails"]),
+            maxWriteIds = kv["maxw"]?.split(",")?.mapNotNull(String::toIntOrNull)?.toSet(),
         )
     }
 
@@ -96,6 +110,7 @@ object AutoTdpLogParser {
             cpuCorePeak = sentinel(kv["cpuPk"]),
             recordedAction = action,
             recordedCaps = parseCaps(line),
+            late = sentinel(kv["late"]),
         )
     }
 

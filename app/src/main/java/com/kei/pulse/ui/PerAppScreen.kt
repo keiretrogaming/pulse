@@ -3,9 +3,11 @@ package com.kei.pulse.ui
 import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -15,14 +17,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -34,11 +35,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import com.kei.pulse.data.FanController
 import com.kei.pulse.model.AutoTdpBias
@@ -47,7 +50,11 @@ import com.kei.pulse.model.PerformanceProfile
 import com.kei.pulse.model.PowerTier
 import com.kei.pulse.model.ProfileSource
 import com.kei.pulse.model.ProfileStateResolver
-import com.kei.pulse.ui.theme.HudBackground
+import com.kei.pulse.ui.v2.ScrollMoreHint
+import com.kei.pulse.ui.v2.fadeBelow
+import com.kei.pulse.ui.v2.hasMoreBelow
+import com.kei.pulse.ui.v2.padScroll
+import com.kei.pulse.ui.v2.pulseFocusRing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -65,10 +72,16 @@ fun PerAppScreen(
     profiles: List<PerformanceProfile>,
     batteryCapacityWh: Float,
     fpsOptions: List<Int>,
+    refreshRateOptions: List<Int> = emptyList(),
+    /** Every real panel mode (not tile-bounded) — lets the dialog keep a saved rate the tile hides now. */
+    refreshRateModes: List<Int> = emptyList(),
     defaultFpsTarget: Int,
     defaultAggressivePark: Boolean,
     onSaveConfig: (PerAppConfig) -> Unit,
     onRemoveConfig: (String) -> Unit,
+    /** Per-app overlay choices: package → show (true) / hide (false); absent = follow the global switches. */
+    overlayOverrides: Map<String, Boolean> = emptyMap(),
+    onSetOverlayOverride: (String, Boolean?) -> Unit = { _, _ -> },
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -100,36 +113,27 @@ fun PerAppScreen(
     }
 
     val configsByPackage = configs.associateBy { it.packageName }
+    // The ones listed below: a profile is kept for a game that was uninstalled, but it isn't there to be set up.
+    val setUp = apps?.let { list -> InstalledGames.count(configs) { pkg -> list.any { it.packageName == pkg } } } ?: 0
 
-    HudBackground(modifier = Modifier.fillMaxSize()) {
+    val gamesGrid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .padScroll(gamesGrid)
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 28.dp),
+                .padding(start = 24.dp, top = 22.dp, end = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Per-app profiles",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "Tap an app to bind a profile and extras",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                TextButton(onClick = onBack) {
-                    Text("Done")
-                }
-            }
+            com.kei.pulse.ui.v2.ScreenTitle(
+                title = "Games",
+                subtitle = if (setUp == 0) "Per-game profiles" else "Per-game profiles · $setUp set up",
+            )
+            Text(
+                text = "Tap a game to give it its own mode, frame target, fan and overlay. Games you've set up are listed first.",
+                style = com.kei.pulse.ui.v2.metaStyle(13.sp),
+            )
 
             val loaded = apps
             if (loaded == null) {
@@ -139,11 +143,27 @@ fun PerAppScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                OutlinedTextField(
+                val st = com.kei.pulse.ui.theme.LocalPulseStyle.current
+                com.kei.pulse.ui.v2.PadTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search apps") },
-                    singleLine = true,
+                    placeholder = { Text("Search games and apps") },
+                    leadingIcon = {
+                        androidx.compose.material3.Icon(
+                            androidx.compose.material.icons.Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = st.inkDim,
+                        )
+                    },
+                    imeAction = androidx.compose.ui.text.input.ImeAction.Search,
+                    shape = st.controlShape,
+                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = st.accent,
+                        unfocusedBorderColor = st.hairline,
+                        focusedContainerColor = st.well.copy(alpha = 0.7f),
+                        unfocusedContainerColor = st.well.copy(alpha = 0.5f),
+                        cursorColor = st.accent,
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 val query = searchQuery.trim()
@@ -153,23 +173,33 @@ fun PerAppScreen(
                     loaded.filter { it.label.contains(query, ignoreCase = true) }
                 }
                 val sorted = filtered.sortedByDescending { configsByPackage.containsKey(it.packageName) }
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(sorted, key = { it.packageName }) { app ->
-                        val rowConfig = configsByPackage[app.packageName]
-                        PerAppRow(
-                            app = app,
-                            config = rowConfig,
-                            profiles = profiles,
-                            batteryCapacityWh = batteryCapacityWh,
-                            // null = not an AutoTDP binding (no badge); true = learned warm-start exists; false = still learning.
-                            tuned = if (PerAppConfig.isAuto(rowConfig?.profileBinding)) {
-                                app.packageName in learnedPackages
-                            } else {
-                                null
-                            },
-                            onClick = { editingApp = app },
-                        )
+                Box(Modifier.fillMaxSize()) {
+                    androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                        state = gamesGrid,
+                        modifier = Modifier.fillMaxSize().fadeBelow(gamesGrid.canScrollForward),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 22.dp),
+                        columns = androidx.compose.foundation.lazy.grid.GridCells.Adaptive(minSize = 380.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(sorted, key = { it.packageName }) { app ->
+                            val rowConfig = configsByPackage[app.packageName]
+                            PerAppRow(
+                                app = app,
+                                config = rowConfig,
+                                profiles = profiles,
+                                batteryCapacityWh = batteryCapacityWh,
+                                // null = not an AutoTDP binding (no badge); true = learned warm-start exists; false = still learning.
+                                tuned = if (PerAppConfig.isAuto(rowConfig?.profileBinding)) {
+                                    app.packageName in learnedPackages
+                                } else {
+                                    null
+                                },
+                                onClick = { editingApp = app },
+                            )
+                        }
                     }
+                    ScrollMoreHint(more = gamesGrid.canScrollForward)
                 }
             }
         }
@@ -181,10 +211,15 @@ fun PerAppScreen(
             existing = configsByPackage[app.packageName],
             profiles = profiles,
             fpsOptions = fpsOptions,
+            refreshRateOptions = refreshRateOptions,
+            refreshRateModes = refreshRateModes,
             defaultFpsTarget = defaultFpsTarget,
             defaultAggressivePark = defaultAggressivePark,
-            onSave = { config ->
+            existingOverlay = overlayOverrides[app.packageName],
+            onSave = { config, overlay ->
                 if (config.hasAnyBinding) onSaveConfig(config) else onRemoveConfig(app.packageName)
+                // Saved on its own: an app can hide the overlay without having (or creating) a tuning profile.
+                if (overlay != overlayOverrides[app.packageName]) onSetOverlayOverride(app.packageName, overlay)
                 editingApp = null
             },
             onRemove = {
@@ -202,10 +237,10 @@ private fun bindingSummary(config: PerAppConfig?, profiles: List<PerformanceProf
     when {
         config.profileBinding == null -> {}
         PerAppConfig.isAuto(config.profileBinding) ->
-            parts += "AutoTDP" + (config.fpsTarget?.let { " ${PerAppConfig.fpsTargetLabel(it)}fps" } ?: "") +
+            parts += "AutoTDP" + (config.fpsTarget?.let { " ${PerAppConfig.fpsTargetLabel(it)}" + if (it > 0) " fps" else "" } ?: "") +
                 when (config.aggressivePark) { true -> " · Park"; false -> " · No-park"; null -> "" }
         else -> PerAppConfig.tierFromBinding(config.profileBinding)?.let { parts += it.label }
-            ?: run { parts += profiles.firstOrNull { it.id == config.profileBinding }?.name ?: "Saved profile" }
+            ?: run { parts += profiles.firstOrNull { it.id == config.profileBinding }?.name ?: "Saved setup" }
     }
     config.fanMode?.let { parts += "Fan ${FanController.labelFor(it)}" }
     // Refresh rate only matters for non-AutoTDP bindings (AutoTDP forces max).
@@ -232,16 +267,21 @@ private fun PerAppRow(
 ) {
     val configured = config != null
     val accent = MaterialTheme.colorScheme.primary
-    Surface(
-        color = if (configured) accent.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = RoundedCornerShape(14.dp),
+    val st = com.kei.pulse.ui.theme.LocalPulseStyle.current
+    val shape = st.controlShape
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .border(
-                1.dp,
-                if (configured) accent else MaterialTheme.colorScheme.outline,
-                RoundedCornerShape(14.dp),
+            .pulseFocusRing(shape)
+            .clip(shape)
+            .background(
+                if (configured) {
+                    androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(st.accent.copy(alpha = 0.14f), st.cardBottom.copy(alpha = 0.9f)))
+                } else {
+                    androidx.compose.ui.graphics.Brush.verticalGradient(listOf(st.cardTop, st.cardBottom))
+                },
             )
+            .border(1.dp, if (configured) st.accent.copy(alpha = 0.6f) else st.hairline, shape)
             .clickable(onClick = onClick),
     ) {
         Row(
@@ -285,9 +325,8 @@ private fun PerAppRow(
             if (drawW > 0f) {
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = String.format(java.util.Locale.US, "AVG PW DRAW %.1f W", drawW),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.tertiary,
+                        text = String.format(java.util.Locale.US, "%.1f W avg", drawW),
+                        style = com.kei.pulse.ui.v2.numStyle(15.sp, st.ink).copy(fontWeight = FontWeight.SemiBold),
                         maxLines = 1,
                     )
                     if (batteryCapacityWh > 0f) {
@@ -312,15 +351,25 @@ private fun PerAppConfigDialog(
     existing: PerAppConfig?,
     profiles: List<PerformanceProfile>,
     fpsOptions: List<Int>,
+    refreshRateOptions: List<Int>,
+    refreshRateModes: List<Int>,
     defaultFpsTarget: Int,
     defaultAggressivePark: Boolean,
-    onSave: (PerAppConfig) -> Unit,
+    existingOverlay: Boolean?,
+    onSave: (PerAppConfig, Boolean?) -> Unit,
     onRemove: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var overlay by remember { mutableStateOf(existingOverlay) }
     var profileBinding by remember { mutableStateOf(existing?.profileBinding) }
     var fanMode by remember { mutableStateOf(existing?.fanMode) }
-    var refreshRate by remember { mutableStateOf(existing?.refreshRateHz) }
+    // A rate saved by an older build (e.g. 90 Hz, which no supported panel has) shows as the real mode it
+    // will actually run at, and is saved as that. A REAL mode the Thor's tile merely hides right now keeps
+    // its own chip, so editing something else can't rewrite it (C9).
+    val refreshChips = com.kei.pulse.model.RefreshRatePlan.dialogRates(refreshRateOptions, existing?.refreshRateHz, refreshRateModes)
+    var refreshRate by remember {
+        mutableStateOf(com.kei.pulse.model.RefreshRatePlan.dialogInitial(existing?.refreshRateHz, refreshChips))
+    }
     // No "Default" chips: pre-fill from the global setting (snapped to this SoC's options) and always save
     // a concrete value. Old null bindings still inherit via the service until re-saved here.
     var fpsTarget by remember {
@@ -333,8 +382,12 @@ private fun PerAppConfigDialog(
         onDismissRequest = onDismiss,
         title = { Text(app.label, maxLines = 1) },
         text = {
+            // The options scroll; on a short screen (the Retroid Pocket Nova) the window used to end at a heading with
+            // nothing showing there's more, which looked broken. The same "more below" hint as the app's pages.
+            val dialogScroll = rememberScrollState()
+            Box {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier.padScroll(dialogScroll, leavesAtEnds = true).verticalScroll(dialogScroll),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 DialogGroupLabel("PROFILE")
@@ -362,7 +415,7 @@ private fun PerAppConfigDialog(
                 // AutoTDP uses the global fan choice; the per-app fan picker is hidden for it until the
                 // service layer supports per-app fan overrides during AutoTDP.
                 if (!PerAppConfig.isAuto(profileBinding)) {
-                    DialogGroupLabel("FAN (ODIN)")
+                    DialogGroupLabel("FAN")
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -397,7 +450,7 @@ private fun PerAppConfigDialog(
                         DialogChip("On", aggressivePark) { aggressivePark = true }
                         DialogChip("Off", !aggressivePark) { aggressivePark = false }
                     }
-                    DialogGroupLabel("EFFICIENCY")
+                    DialogGroupLabel("BIAS")
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -414,24 +467,51 @@ private fun PerAppConfigDialog(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         DialogChip("Default", refreshRate == null) { refreshRate = null }
-                        listOf(60, 90, 120).forEach { hz ->
+                        refreshChips.forEach { hz ->
                             DialogChip("$hz Hz", refreshRate == hz) { refreshRate = hz }
                         }
                     }
                 }
 
+                DialogGroupLabel("OVERLAY")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DialogChip("Default", overlay == null) { overlay = null }
+                    DialogChip("Show", overlay == true) { overlay = true }
+                    DialogChip("Hide", overlay == false) { overlay = false }
+                }
                 Text(
-                    text = "Applied when this app comes to the foreground; the previous state is restored when it leaves. \"Default\" leaves that control alone. AutoTDP pins the panel to max refresh and trims the CPU then GPU to hold your FPS target at the lowest power; pair it with the global Custom fan on the main screen. \"Default\" target uses the global default, \"Max\" runs uncapped. Custom applies your saved Custom setup — for frequencies unique to this app, save a profile on the main screen and bind it here.",
+                    text = "Whether the in-game overlay draws over this app. Default follows your overlay settings; " +
+                        "it never turns the overlay on if it is switched off in Settings.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+
+                Text(
+                    text = "Applied when you open this app, and your settings come back when you leave it. \"Default\" leaves that control alone. " +
+                        "AutoTDP runs the panel at its highest refresh rate and trims the CPU and GPU to hold your FPS target at the " +
+                        "lowest power, with the fan mode you pick on the Tune page. Custom uses your own limits; for limits only this " +
+                        "app uses, save a setup under Custom on the Tune page and pick it here.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            ScrollMoreHint(
+                more = dialogScroll.hasMoreBelow(),
+                fadeColor = androidx.compose.material3.AlertDialogDefaults.containerColor,
+                fadeHeight = 40.dp,
+                chevronPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 2.dp),
+            )
             }
         },
         confirmButton = {
             TextButton(onClick = {
                 onSave(
-                    PerAppConfig(
-                        packageName = app.packageName,
+                    // Edit the EXISTING profile, don't rebuild it: a fresh PerAppConfig dropped the measured
+                    // draw (measuredPeakW / measuredAvgW), resetting the battery-life estimate on every save.
+                    (existing ?: PerAppConfig(packageName = app.packageName)).copy(
                         appLabel = app.label,
                         profileBinding = profileBinding,
                         fanMode = fanMode,
@@ -440,6 +520,7 @@ private fun PerAppConfigDialog(
                         aggressivePark = aggressivePark,
                         bias = bias,
                     ),
+                    overlay,
                 )
             }) {
                 Text("Save")
@@ -462,11 +543,7 @@ private fun PerAppConfigDialog(
 
 @Composable
 private fun DialogGroupLabel(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelMedium,
-        color = MaterialTheme.colorScheme.primary,
-    )
+    com.kei.pulse.ui.v2.SectionTitle(text)
 }
 
 @Composable
@@ -475,24 +552,18 @@ private fun DialogChip(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    val accent = MaterialTheme.colorScheme.primary
-    Surface(
-        color = if (selected) accent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = RoundedCornerShape(10.dp),
+    val st = com.kei.pulse.ui.theme.LocalPulseStyle.current
+    val shape = st.controlShape
+    Text(
+        text = label,
+        style = com.kei.pulse.ui.v2.bodyStyle(14.sp, if (selected) st.accentBright else st.ink, FontWeight.SemiBold),
+        maxLines = 1,
         modifier = Modifier
-            .border(
-                1.dp,
-                if (selected) accent else MaterialTheme.colorScheme.outline,
-                RoundedCornerShape(10.dp),
-            )
-            .clickable(onClick = onClick),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.titleSmall,
-            color = if (selected) accent else MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-        )
-    }
+            .pulseFocusRing(shape)
+            .clip(shape)
+            .background(if (selected) st.accent.copy(alpha = 0.14f) else st.well.copy(alpha = 0.7f))
+            .border(1.dp, if (selected) st.accent.copy(alpha = 0.8f) else st.hairline, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+    )
 }

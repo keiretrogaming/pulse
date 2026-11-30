@@ -133,7 +133,11 @@ class FanCurveController(
         fun readDutyFromDevice(): Int? =
             RootSupport.runRootCommand("cat ${FanController.FAN_DUTY_PATH} 2>/dev/null")?.trim()?.toIntOrNull()
 
-        fun readPeriodFromDevice(): Int? =
-            RootSupport.runRootCommand("cat ${FanController.FAN_PERIOD_PATH} 2>/dev/null")?.trim()?.toIntOrNull()
+        /** The duty scale: read from the period node (AYN 50000), or the fan's fixed scale (AYANEO pwm 255). */
+        fun readPeriodFromDevice(): Int? {
+            val hw = FanController.hardware
+            val path = hw.periodPath ?: return hw.fixedPeriod
+            return RootSupport.runRootCommand("cat $path 2>/dev/null")?.trim()?.toIntOrNull()
+        }
     }
 }

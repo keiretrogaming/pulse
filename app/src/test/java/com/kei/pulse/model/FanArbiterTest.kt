@@ -51,15 +51,62 @@ class FanArbiterTest {
         )
     }
 
+    // The user's vendor pick applies during AutoTDP (2026-11-26, Portal: Quick Access Smart/Silent/Sport mid-game
+    // returned None, which stopped the Custom loop and left the fan in manual passthrough with nothing driving it).
+
     @Test
-    fun `autotdp with non-custom fan stands down (vendor smart was set at session start)`() {
+    fun `autotdp applies a picked vendor mode on drift - including leaving the custom passthrough`() {
+        for (pick in listOf(FanController.SILENT, FanController.SMART, FanController.SPORT)) {
+            assertEquals(
+                FanAction.SetVendorMode(pick),
+                decide(autoTdpActive = true, managedFanMode = pick, readLiveMode = { FanController.CUSTOM }),
+            )
+        }
+        assertEquals(
+            FanAction.SetVendorMode(FanController.SPORT),
+            decide(autoTdpActive = true, managedFanMode = FanController.SPORT, readLiveMode = { FanController.SMART }),
+        )
+    }
+
+    @Test
+    fun `autotdp holds a picked vendor mode that is already live`() {
         assertEquals(
             FanAction.None,
-            decide(autoTdpActive = true, managedFanMode = FanController.SPORT, readLiveMode = mustNotRead),
+            decide(autoTdpActive = true, managedFanMode = FanController.SILENT, readLiveMode = { FanController.SILENT }),
         )
+    }
+
+    @Test
+    fun `autotdp with an unreadable mode skips the tick`() {
+        assertEquals(
+            FanAction.None,
+            decide(autoTdpActive = true, managedFanMode = FanController.SPORT, readLiveMode = { null }),
+        )
+    }
+
+    @Test
+    fun `autotdp with an unmanaged fan stands down, no mode read (vendor smart was set at session start)`() {
         assertEquals(
             FanAction.None,
             decide(autoTdpActive = true, managedFanMode = null, readLiveMode = mustNotRead),
+        )
+    }
+
+    @Test
+    fun `autotdp still ignores a per-app fan (the global pick wins during autotdp, unchanged)`() {
+        assertEquals(
+            FanAction.SetVendorMode(FanController.SMART),
+            decide(
+                autoTdpActive = true, boundFanMode = FanController.SPORT, managedFanMode = FanController.SMART,
+                readLiveMode = { FanController.CUSTOM },
+            ),
+        )
+        assertEquals(
+            FanAction.RunCustomLoop,
+            decide(
+                autoTdpActive = true, boundFanMode = FanController.SPORT, managedFanMode = FanController.CUSTOM,
+                readLiveMode = mustNotRead,
+            ),
         )
     }
 

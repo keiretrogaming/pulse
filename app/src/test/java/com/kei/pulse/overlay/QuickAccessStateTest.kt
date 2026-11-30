@@ -110,6 +110,15 @@ class QuickAccessStateTest {
     }
 
     @Test
+    fun `set overlay size changes only that layout's size, clamped`() {
+        val r = QuickAccess.reduce(base, QuickAccessAction.SetOverlayScale(com.kei.pulse.model.OverlayPreset.FULL, 75))
+        assertEquals(75, r.overlayScaleFull)
+        assertEquals(base.overlayScaleDetailed, r.overlayScaleDetailed)
+        assertEquals(60, QuickAccess.reduce(base, QuickAccessAction.SetOverlayScale(com.kei.pulse.model.OverlayPreset.DETAILED, 10)).overlayScaleDetailed)
+        assertEquals("SetOverlayScale FULL 75%", QuickAccess.auditLabel(QuickAccessAction.SetOverlayScale(com.kei.pulse.model.OverlayPreset.FULL, 75)))
+    }
+
+    @Test
     fun `set overlay enabled updates the flag`() {
         assertTrue(QuickAccess.reduce(base, QuickAccessAction.SetOverlayEnabled(true)).overlayEnabled)
     }

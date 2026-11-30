@@ -14,9 +14,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
@@ -30,6 +32,7 @@ import com.kei.pulse.tile.QuickSettingsTilePrompt
 import com.kei.pulse.tile.QuickSettingsTileRefresher
 import com.kei.pulse.ui.FanCurveEditorBindings
 import com.kei.pulse.ui.MainTunerScreen
+import com.kei.pulse.ui.v2.NavDest
 import com.kei.pulse.ui.PerAppScreen
 import com.kei.pulse.ui.SettingsScreen
 import com.kei.pulse.ui.TunerViewModel
@@ -47,6 +50,7 @@ class MainActivity : ComponentActivity() {
             repository = container.repository,
             settingsStorage = container.settingsStorage,
             perAppConfigStorage = container.perAppConfigStorage,
+            refreshRateController = container.refreshRateController,
         )
     }
     private val exportProfilesLauncher = registerForActivityResult(
@@ -84,10 +88,13 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         maybeRequestQuickSettingsTileOnFirstRun()
         maybePromptBatteryExemption()
+        lifecycleScope.launch { QuickSettingsTileRefresher.followSettings(this@MainActivity, container) }
 
         setContent {
             val settings = viewModel.settings.collectAsStateWithLifecycle().value
             PulseTheme(settings = settings) {
+                // Fit the 2.0 layout to this screen (the Odin 3 / Portal draw it at 0.87).
+                com.kei.pulse.ui.v2.AdaptiveUiScale {
                 Surface {
                     val state = viewModel.state.collectAsStateWithLifecycle().value
                     val activeTier = viewModel.activeTier.collectAsStateWithLifecycle().value
@@ -112,8 +119,22 @@ class MainActivity : ComponentActivity() {
                     val estimatedPeakW = viewModel.estimatedPeakW.collectAsStateWithLifecycle().value
                     var showSettings by rememberSaveable { mutableStateOf(false) }
                     var showPerApps by rememberSaveable { mutableStateOf(false) }
+                    var showDevice by rememberSaveable { mutableStateOf(false) }
+                    val devicePage = remember { com.kei.pulse.ui.v2.DevicePageState() }
+                    var devicePageSeen by remember { mutableStateOf(com.kei.pulse.data.DevicePageSeen.read(this@MainActivity)) }
+                    // The watcher writes the newest self-check finding from its own context, so re-read on
+                    // every entry into Settings: a finding that arrived (or cleared) during a game must be
+                    // current. Deliberately NOT rememberSaveable — a stale value surviving process death
+                    // would advertise a fault that may already be resolved.
+                    var latestAnomaly by remember { mutableStateOf<String?>(null) }
+                    LaunchedEffect(showSettings) {
+                        if (showSettings) {
+                            latestAnomaly = com.kei.pulse.data.LatestAnomalyStore.read(this@MainActivity)
+                        }
+                    }
                     val perAppEnabled = viewModel.perAppEnabled.collectAsStateWithLifecycle().value
                     val perAppConfigs = viewModel.perAppConfigs.collectAsStateWithLifecycle().value
+                    val perGameCount = com.kei.pulse.ui.rememberInstalledGames(perAppConfigs)
                     val perAppSwitchNotices = viewModel.perAppSwitchNotices.collectAsStateWithLifecycle().value
 
                     // Existing per-app bindings must engage on launch even if the master toggle was never
@@ -127,25 +148,102 @@ class MainActivity : ComponentActivity() {
                     }
 
                     // System / controller back navigates out of sub-screens instead of exiting.
-                    BackHandler(enabled = showPerApps || showSettings) {
-                        if (showPerApps) showPerApps = false else showSettings = false
+                    BackHandler(enabled = showPerApps || showSettings || showDevice) {
+                        when {
+                            showPerApps -> showPerApps = false
+                            showSettings -> showSettings = false
+                            else -> showDevice = false
+                        }
                     }
 
+                    // Which Settings category opens: the rail opens the top one; the Tune screen's RGB "Edit" opens
+                    // Joystick RGB directly.
+                    var settingsCategory by rememberSaveable { mutableStateOf(com.kei.pulse.ui.v2.SettingsCategory.GENERAL) }
+                    var settingsScrollToRgb by rememberSaveable { mutableStateOf(false) }
+                    val navigate: (NavDest) -> Unit = { dest ->
+                        if (dest == NavDest.SETTINGS) {
+                            settingsCategory = com.kei.pulse.ui.v2.SettingsCategory.GENERAL
+                            settingsScrollToRgb = false
+                        }
+                        showPerApps = dest == NavDest.GAMES
+                        showSettings = dest == NavDest.SETTINGS
+                        showDevice = dest == NavDest.DEVICE
+                        if (dest == NavDest.DEVICE) {
+                            if (!devicePageSeen) {
+                                devicePageSeen = true
+                                com.kei.pulse.data.DevicePageSeen.markSeen(this@MainActivity)
+                            }
+                        } else {
+                            devicePage.reset()
+                        }
+                    }
+                    val linked = state.isPServerAvailable && state.policies.isNotEmpty()
+                    // Controller: L1 / R1 step through the rail's pages (wrapping, like the Quick Access bar's tabs).
+                    // D-pad focus, A and B are Android's own (A = select, B = back). On the Device page Y opens the
+                    // spec sheet, and inside it L1 / R1 change section instead.
+                    val currentDest = when {
+                        showPerApps -> NavDest.GAMES
+                        showSettings -> NavDest.SETTINGS
+                        showDevice -> NavDest.DEVICE
+                        else -> NavDest.TUNE
+                    }
+                    DisposableEffect(currentDest) {
+                        onShoulderButton = { step ->
+                            navigate(NavDest.entries[com.kei.pulse.overlay.QuickAccessNav.moveTab(currentDest.ordinal, step, NavDest.entries.size)])
+                        }
+                        onPageKey = if (currentDest == NavDest.DEVICE) devicePage::onKey else null
+                        onDispose {
+                            onShoulderButton = null
+                            onPageKey = null
+                        }
+                    }
+                    // One frame for the three pages (the rail keeps focus and its battery across page changes),
+                    // and one telemetry poll for the rail battery and the Tune page.
+                    val batteryWh = viewModel.perAppBatteryWh.collectAsStateWithLifecycle().value
+                    val live = com.kei.pulse.ui.v2.rememberLiveTelemetry(viewModel::readTelemetry, batteryWh)
                     CompositionLocalProvider(LocalThermalHeat provides heatForTier(activeTier)) {
-                    if (showPerApps) {
+                    com.kei.pulse.ui.v2.PulsePages(
+                        selected = currentDest,
+                        onNavigate = navigate,
+                        linked = linked,
+                        railFooter = { com.kei.pulse.ui.v2.LiveRailBattery(live) },
+                        badges = if (devicePageSeen) emptySet() else setOf(NavDest.DEVICE),
+                        device = {
+                            com.kei.pulse.ui.v2.DevicePage(
+                                state = devicePage,
+                                readFixed = {
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        com.kei.pulse.data.DeviceInfoReader.readFixed(this@MainActivity)
+                                    }
+                                },
+                                readLive = { displays ->
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        com.kei.pulse.data.DeviceInfoReader.readLive(
+                                            this@MainActivity, displays, live.snap.cpuTempC, live.snap.gpuTempC,
+                                        )
+                                    }
+                                },
+                            )
+                        },
+                        games = {
                         PerAppScreen(
                             configs = perAppConfigs,
                             learnedPackages = viewModel.autoTdpLearnedPackages.collectAsStateWithLifecycle().value,
                             profiles = state.displayProfiles,
-                            batteryCapacityWh = viewModel.perAppBatteryWh.collectAsStateWithLifecycle().value,
-                            fpsOptions = viewModel.autoTdpFpsOptions,
+                            batteryCapacityWh = batteryWh,
+                            fpsOptions = viewModel.autoTdpFpsOptions.collectAsStateWithLifecycle().value,
+                            refreshRateOptions = viewModel.refreshRateOptions.collectAsStateWithLifecycle().value,
+                            refreshRateModes = viewModel.refreshRateModes,
                             defaultFpsTarget = autoTdpFpsTarget,
                             defaultAggressivePark = autoTdpAggressivePark,
                             onSaveConfig = ::onSavePerAppConfig,
                             onRemoveConfig = viewModel::removePerAppConfig,
+                            overlayOverrides = viewModel.overlayOverrides.collectAsStateWithLifecycle().value,
+                            onSetOverlayOverride = viewModel::setOverlayOverride,
                             onBack = { showPerApps = false },
                         )
-                    } else if (showSettings) {
+                        },
+                        settings = {
                         SettingsScreen(
                             settings = settings,
                             onBack = { showSettings = false },
@@ -162,6 +260,9 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             onApplyLastProfileOnBootChange = viewModel::setApplyLastProfileOnBoot,
+                            onDetailedLoggingChange = viewModel::setDetailedLogging,
+                            onShareDiagnostics = ::shareDiagnostics,
+                            latestAnomaly = latestAnomaly,
                             sleepProfileOptions = state.displayProfiles,
                             onSleepProfileEnabledChange = { enabled ->
                                 val profileId = settings.sleepProfileId
@@ -188,16 +289,24 @@ class MainActivity : ComponentActivity() {
                             canRequestAddQuickSettingsTile = QuickSettingsTilePrompt.isSupported,
                             isQuickSettingsTileAdded = settings.isQuickSettingsTileAdded,
                             perAppEnabled = perAppEnabled,
-                            perAppConfiguredCount = perAppConfigs.size,
+                            perAppConfiguredCount = perGameCount,
                             onPerAppEnabledChange = ::setPerAppProfilesEnabled,
-                            onOpenPerApps = { showPerApps = true },
+                            // Back from there returns to Profiles, where the button is.
+                            onOpenPerApps = {
+                                settingsCategory = com.kei.pulse.ui.v2.SettingsCategory.PROFILES
+                                settingsScrollToRgb = false
+                                showPerApps = true
+                            },
                             perAppSwitchNotices = perAppSwitchNotices,
                             onPerAppSwitchNoticesChange = viewModel::setPerAppSwitchNotices,
                             overlayEnabled = settings.overlayEnabled,
                             overlayPreset = settings.overlayPreset,
                             overlayElements = settings.overlayElements,
                             overlayOpacity = settings.overlayOpacity,
+                            overlayScalePercent = com.kei.pulse.model.OverlayScale.of(settings, settings.overlayPreset),
+                            onOverlayScaleChange = { percent -> viewModel.setOverlayScale(settings.overlayPreset, percent) },
                             onOverlayEnabledChange = ::setOverlayEnabled,
+                            onOverlayProfiledOnlyChange = viewModel::setOverlayProfiledAppsOnly,
                             onOverlayPresetChange = viewModel::setOverlayPreset,
                             onOverlayElementToggle = viewModel::setOverlayElement,
                             onOverlayOpacityChange = viewModel::setOverlayOpacity,
@@ -206,8 +315,11 @@ class MainActivity : ComponentActivity() {
                             onSetQuickAccessCombo = viewModel::captureQuickAccessCombo,
                             onClearQuickAccessCombo = viewModel::clearQuickAccessCombo,
                             capturingCombo = viewModel.capturingCombo.collectAsStateWithLifecycle().value,
+                            initialCategory = settingsCategory,
+                            scrollToRgb = settingsScrollToRgb,
                         )
-                    } else {
+                        },
+                        tune = {
                         MainTunerScreen(
                             state = state,
                             sleepProfileId = settings.sleepProfileId.takeIf { settings.sleepProfileEnabled },
@@ -227,6 +339,31 @@ class MainActivity : ComponentActivity() {
                             onStatusMessageShown = viewModel::consumeStatusMessage,
                             onErrorMessageShown = viewModel::consumeErrorMessage,
                             activeTier = activeTier,
+                            tierNotApplied = viewModel.tierNotApplied.collectAsStateWithLifecycle().value,
+                            usageAccessMissing = com.kei.pulse.appwatch.WatcherActivation.usageAccessMissing(
+                                perAppEnabled = perAppEnabled,
+                                hasPerAppConfigs = perAppConfigs.isNotEmpty(),
+                                settings = settings,
+                                hasUsageAccess = usageAccessGranted.value,
+                            ),
+                            onGrantUsageAccess = {
+                                startActivity(android.content.Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                            },
+                            overlayPermissionMissing = com.kei.pulse.appwatch.WatcherActivation.overlayPermissionMissing(
+                                settings = settings,
+                                canDrawOverlays = overlayPermissionGranted.value,
+                            ),
+                            onGrantOverlayPermission = {
+                                runCatching {
+                                    startActivity(
+                                        android.content.Intent(
+                                            android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                            android.net.Uri.parse("package:$packageName"),
+                                        ),
+                                    )
+                                }
+                            },
+                            untestedDevice = viewModel.untestedDevice,
                             fanMode = fanMode,
                             fanCurveEditor = if (customFanSupported) {
                                 FanCurveEditorBindings(
@@ -242,8 +379,6 @@ class MainActivity : ComponentActivity() {
                                     onSmartToggle = ::onFanSmartToggled,
                                     onTargetTempChange = ::onFanTargetTempChanged,
                                     onAutocalibrate = ::onAutocalibrateFan,
-                                    readTelemetry = viewModel::readTelemetry,
-                                    readFanDutyPercent = viewModel::readFanDutyPercent,
                                 )
                             } else {
                                 null
@@ -264,6 +399,7 @@ class MainActivity : ComponentActivity() {
                             gpuFloorPercent = gpuFloorPercent,
                             onSelectGovernor = viewModel::setGovernor,
                             onSelectRefreshRate = viewModel::setRefreshRate,
+                            refreshRateOptions = viewModel.refreshRateOptions.collectAsStateWithLifecycle().value,
                             onSelectGpuFloor = viewModel::setGpuFloorPercent,
                             cpuFloorPercent = cpuFloorPercent,
                             onSelectCpuFloor = viewModel::setCpuFloorPercent,
@@ -281,24 +417,90 @@ class MainActivity : ComponentActivity() {
                             autoTdpEnabled = autoTdpEnabled,
                             onAutoTdpEnabledChange = ::setAutoTdpDefaultEnabled,
                             autoTdpFpsTarget = autoTdpFpsTarget,
-                            autoTdpFpsOptions = viewModel.autoTdpFpsOptions,
+                            autoTdpFpsOptions = viewModel.autoTdpFpsOptions.collectAsStateWithLifecycle().value,
                             autoTdpShowWattCaps = viewModel.autoTdpShowWattCaps,
                             onAutoTdpFpsTargetChange = viewModel::setAutoTdpFpsTarget,
                             autoTdpAggressivePark = autoTdpAggressivePark,
                             onAutoTdpAggressiveParkChange = viewModel::setAutoTdpAggressivePark,
                             autoTdpBias = autoTdpBias,
                             onAutoTdpBiasChange = viewModel::setAutoTdpBias,
+                            onNavigate = navigate,
+                            onLeaveAutoTdpForTier = { tier ->
+                                viewModel.leaveAutoTdpForTier(tier) {
+                                    QuickSettingsTileRefresher.requestUpdate(this@MainActivity)
+                                }
+                            },
+                            appSettings = settings,
+                            pulseEnabled = settings.pulseEnabled,
+                            onPulseEnabledChange = ::onPulseMasterToggle,
+                            deviceLine = com.kei.pulse.model.DeviceLabel.line(
+                                android.os.Build.MODEL,
+                                android.os.Build.SOC_MODEL,
+                            ),
+                            perGameCount = perGameCount,
+                            batteryCapacityWh = batteryWh,
+                            live = live,
+                            readFanDutyPercent = viewModel::readFanDutyPercent,
+                            onEditRgb = {
+                                navigate(NavDest.SETTINGS)
+                                settingsCategory = com.kei.pulse.ui.v2.SettingsCategory.APPEARANCE
+                                settingsScrollToRgb = true
+                            },
                         )
+                        },
+                    )
                     }
-                    }
+                }
                 }
             }
         }
     }
 
+    /** L1 / R1 page switching, set by the composition while a page is shown. */
+    private var onShoulderButton: ((Int) -> Unit)? = null
+
+    /** The shown page's own controller keys (the Device page: Y, and L1 / R1 inside its spec sheet); true = used. */
+    private var onPageKey: ((Int) -> Boolean)? = null
+
+    /** Keys whose down the page took, so their up is swallowed too. */
+    private val pageKeysDown = mutableSetOf<Int>()
+
+    // L1 / R1 reach the activity because nothing on screen uses them (onKeyDown is the public route for keys the
+    // views didn't handle). Returning true also stops Android's own fallback for the shoulder buttons.
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        val page = onPageKey
+        if (page != null && (event.repeatCount > 0 && keyCode in pageKeysDown || event.repeatCount == 0 && page(keyCode))) {
+            pageKeysDown += keyCode
+            return true
+        }
+        val step = shoulderStep(keyCode)
+        val handler = onShoulderButton
+        if (step != 0 && handler != null) {
+            if (event.repeatCount == 0) handler(step)
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean = when {
+        pageKeysDown.remove(keyCode) -> true
+        shoulderStep(keyCode) != 0 && onShoulderButton != null -> true
+        else -> super.onKeyUp(keyCode, event)
+    }
+
+    private fun shoulderStep(keyCode: Int): Int = when (keyCode) {
+        android.view.KeyEvent.KEYCODE_BUTTON_L1 -> -1
+        android.view.KeyEvent.KEYCODE_BUTTON_R1 -> 1
+        else -> 0
+    }
+
     // Set when the user flips per-app profiles on without Usage access: we bounce them to the
     // system grant screen and finish enabling automatically when they come back with it granted.
     private var pendingPerAppEnable = false
+    /** Re-read on every resume — the user grants (or revokes) Usage Access in system Settings, outside PULSE. */
+    private val usageAccessGranted = androidx.compose.runtime.mutableStateOf(true)
+    // Re-read in onResume, like usageAccessGranted — returning from the permission page refreshes the banner.
+    private val overlayPermissionGranted = androidx.compose.runtime.mutableStateOf(true)
 
     // Set when the user flips the overlay on without the "display over other apps" permission:
     // we bounce them to the system grant screen and finish enabling when they return with it.
@@ -308,15 +510,48 @@ class MainActivity : ComponentActivity() {
     // Set when AutoTDP (global default) is flipped on without Usage access — same bounce/return flow.
     private var pendingAutoTdpEnable = false
 
+    /**
+     * Hand the on-device evidence to a share sheet. Before this, every durable artifact PULSE writes needed a
+     * PC and `adb run-as` to retrieve, so in practice bug reports arrived as prose with the evidence stranded
+     * on the device.
+     *
+     * The empty case gets an explicit message rather than an empty chooser: with detailed logging off and no
+     * crash yet there is genuinely nothing to send, and the user needs to be told which switch changes that.
+     */
+    private fun shareDiagnostics() {
+        val intent = com.kei.pulse.data.DiagnosticsShare.buildIntent(this)
+        if (intent == null) {
+            Toast.makeText(
+                applicationContext,
+                "Nothing to share yet — turn on Detailed logging, reproduce the issue, then share.",
+                Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
+        runCatching { startActivity(intent) }.onFailure {
+            com.kei.pulse.data.PulseLog.e("PulseWatcher", "diagnostics share failed to launch", it)
+            Toast.makeText(applicationContext, "Could not open the share sheet", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         // PULSE's UI is on screen — the OSD must never draw over it (a focused text field makes the foreground
-        // probe report the keyboard's package, which used to leak the OSD over our own settings).
-        ForegroundAppMonitorService.uiInForeground = true
+        // probe report the keyboard's package, which used to leak the OSD over our own settings). Only on the
+        // MAIN display: on the Thor, PULSE open on Screen-2 must not hide the game on the main panel. (Moving
+        // between displays relaunches this activity — no configChanges — so onResume re-reads the display.)
+        ForegroundAppMonitorService.uiInForeground = com.kei.pulse.appwatch.ForegroundClassifier.uiCoversForeground(
+            runCatching { display?.displayId }.getOrNull(),
+        )
+        // The Thor's panel ceiling can move while PULSE is away (vendor tile / dual-screen assistant) — the fps and
+        // refresh chips must match what the engine will honor (off-main; see TunerViewModel.refreshPanelOptions).
+        viewModel.refreshPanelOptions()
+        usageAccessGranted.value = ForegroundAppMonitorService.hasUsageAccess(this)
+        overlayPermissionGranted.value = android.provider.Settings.canDrawOverlays(this)
         if (pendingPerAppEnable) {
             pendingPerAppEnable = false
             if (ForegroundAppMonitorService.hasUsageAccess(this)) {
-                Toast.makeText(applicationContext, "Per-app profiles enabled", Toast.LENGTH_SHORT).show()
+                Toast.makeText(applicationContext, "Per-game profiles enabled", Toast.LENGTH_SHORT).show()
                 enablePerAppProfiles()
             }
         }
@@ -438,6 +673,13 @@ class MainActivity : ComponentActivity() {
      */
     private fun onPulseMasterToggle(enabled: Boolean) {
         viewModel.setPulseEnabled(enabled) {
+            // Master off handed the joystick lights back (light switch included); turning PULSE on again with an
+            // RGB mode picked switches them on again, as picking the mode does.
+            if (enabled && viewModel.settings.value.rgbMode != com.kei.pulse.model.RgbMode.OFF) {
+                lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { com.kei.pulse.data.RgbController(applicationContext).switchLightsOnForPick() }
+                }
+            }
             ForegroundAppMonitorService.start(this)
             if (enabled) maybePromptBatteryExemption()
         }
@@ -446,6 +688,14 @@ class MainActivity : ComponentActivity() {
     /** RGB joystick LED. Persist the mode and (re)start the watcher so the LED loop engages immediately. */
     private fun onRgbModeSelected(mode: com.kei.pulse.model.RgbMode) {
         viewModel.setRgbMode(mode) {
+            // A lit mode switches the joystick lights on, once, now (it used to only recolour them, so with the
+            // system switch off they stayed dark). Off is handled by the watcher, which puts the switch back. Not
+            // while PULSE is off: nothing would colour them, and master on switches them on itself.
+            if (mode != com.kei.pulse.model.RgbMode.OFF && viewModel.settings.value.pulseEnabled) {
+                lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { com.kei.pulse.data.RgbController(applicationContext).switchLightsOnForPick() }
+                }
+            }
             ForegroundAppMonitorService.start(this)
         }
     }
@@ -569,7 +819,7 @@ class MainActivity : ComponentActivity() {
             startActivity(android.content.Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS))
             Toast.makeText(
                 applicationContext,
-                "Per-app profiles need Usage access to detect the foreground app. Allow it for PULSE, then come back.",
+                "Per-game profiles need Usage access to know which game is on screen. Allow it for PULSE, then come back.",
                 Toast.LENGTH_LONG,
             ).show()
             return
@@ -605,7 +855,7 @@ class MainActivity : ComponentActivity() {
                 startActivity(android.content.Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS))
                 Toast.makeText(
                     applicationContext,
-                    "Per-app profiles need Usage access to detect the foreground app — allow it for PULSE.",
+                    "Per-game profiles need Usage access to know which game is on screen. Allow it for PULSE, then come back.",
                     Toast.LENGTH_LONG,
                 ).show()
             }
@@ -692,11 +942,11 @@ class MainActivity : ComponentActivity() {
                     outputStream.write(json.toByteArray())
                 } ?: error("Unable to open export file")
             }.onSuccess {
-                Toast.makeText(applicationContext, "Exported profiles", Toast.LENGTH_SHORT).show()
+                Toast.makeText(applicationContext, "Exported your setups", Toast.LENGTH_SHORT).show()
             }.onFailure { throwable ->
                 Toast.makeText(
                     applicationContext,
-                    throwable.message ?: "Failed to export profiles",
+                    throwable.message ?: "Failed to export your setups",
                     Toast.LENGTH_LONG,
                 ).show()
             }
@@ -712,13 +962,13 @@ class MainActivity : ComponentActivity() {
             }.onSuccess { importedCount ->
                 Toast.makeText(
                     applicationContext,
-                    "Imported $importedCount profiles",
+                    if (importedCount == 1) "Imported 1 setup" else "Imported $importedCount setups",
                     Toast.LENGTH_SHORT,
                 ).show()
             }.onFailure { throwable ->
                 Toast.makeText(
                     applicationContext,
-                    throwable.message ?: "Failed to import profiles",
+                    throwable.message ?: "Failed to import setups",
                     Toast.LENGTH_LONG,
                 ).show()
             }

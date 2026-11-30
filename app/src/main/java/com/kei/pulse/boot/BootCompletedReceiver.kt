@@ -29,6 +29,9 @@ class BootCompletedReceiver : BroadcastReceiver() {
     private fun restartManagedState(context: Context, applyBootValues: Boolean) {
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
+            val reason = if (applyBootValues) "BOOT" else "REPLACE"
+            var shouldStart = false
+            var threw: String? = null
             try {
                 val container = AppContainer(context)
                 val settings = container.settingsStorage.settings.first()
@@ -40,7 +43,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 // global Fan/RGB re-engage with no permission; per-app/AutoTDP/OSD need Usage Access. (The old
                 // code required Usage Access for ALL of them, so a global Fan/RGB-only setup silently died
                 // across a reboot until the app was reopened.)
-                val shouldStart = WatcherActivation.shouldRun(
+                shouldStart = WatcherActivation.shouldRun(
                     perAppEnabled = container.perAppConfigStorage.enabled.first(),
                     hasPerAppConfigs = container.perAppConfigStorage.configs.first().isNotEmpty(),
                     settings = settings,
@@ -49,13 +52,38 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 if (shouldStart) {
                     ForegroundAppMonitorService.start(context)
                 }
-                if (!applyBootValues || !settings.applyLastProfileOnBoot) {
-                    return@launch
+                if (applyBootValues && settings.applyLastProfileOnBoot) {
+                    container.repository.applyPersistedLastValuesOnBoot()
                 }
-                container.repository.applyPersistedLastValuesOnBoot()
+            } catch (t: Throwable) {
+                // Previously SWALLOWED (try/finally, no catch): if the watcher failed to restart, a Custom fan
+                // could strand in manual passthrough with nothing driving it, invisibly. Record it so the
+                // service — once/if it comes up — emits it durably on first tick (the writer doesn't exist here).
+                threw = "${t.javaClass.simpleName}:${t.message ?: ""}"
             } finally {
+                writeBootBreadcrumb(context, reason, shouldStart, threw)
                 pendingResult.finish()
             }
         }
+    }
+
+    /**
+     * Persist a tiny boot/replace breadcrumb the watcher service reads + emits durably on its first tick
+     * (`PulseBoot`). The receiver runs BEFORE the service, so `PulseLog.writer` is null here — a SharedPreferences
+     * hand-off is the way to get this restart's decision + any failure into the durable log without spinning up
+     * a second writer instance. Best-effort; never throws.
+     */
+    private fun writeBootBreadcrumb(context: Context, reason: String, shouldStart: Boolean, threw: String?) {
+        runCatching {
+            context.getSharedPreferences(BOOT_PREFS, Context.MODE_PRIVATE).edit()
+                .putString("reason", reason)
+                .putBoolean("shouldStart", shouldStart)
+                .putString("threw", threw ?: "")
+                .apply()
+        }
+    }
+
+    companion object {
+        const val BOOT_PREFS = "pulse_boot"
     }
 }

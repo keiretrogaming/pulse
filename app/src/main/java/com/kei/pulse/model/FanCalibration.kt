@@ -20,6 +20,17 @@ data class FanCalibration(
     val comfortPercent: Int,
     val recommendedCurve: FanCurve,
 ) {
+    /**
+     * What to tell the user. The fan's levels, not its RPM: the sensor is too unreliable to quote. A sweep it read
+     * nothing in taught PULSE nothing (the curve is the standard one), and says so.
+     */
+    fun message(): String =
+        if (maxRpm > 0) {
+            "Fan calibrated: $minSpinPercent % at idle, $comfortPercent % for everyday play."
+        } else {
+            "The fan's sensor gave no reading, so PULSE set its standard curve."
+        }
+
     companion object {
         /** RPM must reach this fraction of the sweep's max to count the fan as "actually spinning". */
         const val RISE_FRACTION = 0.15f

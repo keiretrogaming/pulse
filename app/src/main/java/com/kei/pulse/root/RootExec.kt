@@ -22,8 +22,18 @@ class RootExec {
         }.getOrDefault(null)
     }
 
+    /**
+     * True when SOME root backend can run commands: AYN's PServer, else AYANEO's own xsu helper ([XsuRoot]). Gate root
+     * work on this; [pServerAvailable] names PServer specifically.
+     */
+    val rootAvailable: Boolean
+        get() = pServerAvailable || XsuRoot.available
+
     fun executeAsRoot(cmd: String): Result<String?> {
-        if (binder == null) return Result.failure(IllegalStateException("PServer not available"))
+        if (binder == null) {
+            if (XsuRoot.available) return XsuRoot.execute(cmd)
+            return Result.failure(IllegalStateException("PServer not available"))
+        }
 
         val data = Parcel.obtain()
         val reply = Parcel.obtain()

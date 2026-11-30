@@ -40,7 +40,9 @@ import com.kei.pulse.model.TunerState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -48,10 +50,16 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
+/** How long a tier-vs-device mismatch must hold before the main screen says so (see tierNotApplied). */
+private const val TIER_TRUTH_SETTLE_MS = 2_500L
+
 class TunerViewModel(
     private val repository: PerformanceRepository,
     private val settingsStorage: SettingsStorage,
     private val perAppConfigStorage: PerAppConfigStorage? = null,
+    // Context-aware (AppContainer's instance) so the Thor's dual-internal-display detection works for the
+    // manual refresh control too; the context-less default keeps tests/legacy constructions on the legacy path.
+    private val refreshRateController: RefreshRateController = RefreshRateController(),
 ) : ViewModel() {
 
     private val edits = MutableStateFlow<Map<Int, Int>>(emptyMap())
@@ -124,6 +132,15 @@ class TunerViewModel(
         }
     }
 
+    /** Per-app overlay choices (GitHub #20) — kept apart from tuning profiles (see PerAppConfigStorage). */
+    val overlayOverrides: StateFlow<Map<String, Boolean>> =
+        (perAppConfigStorage?.overlayOverrides ?: flowOf(emptyMap()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    fun setOverlayOverride(packageName: String, show: Boolean?) {
+        viewModelScope.launch { perAppConfigStorage?.setOverlayOverride(packageName, show) }
+    }
+
     fun removePerAppConfig(packageName: String) {
         viewModelScope.launch {
             perAppConfigStorage?.removeConfig(packageName)
@@ -149,7 +166,6 @@ class TunerViewModel(
     private val fanController = FanController()
     private val displayController = DisplayController()
     private val governorController = GovernorController()
-    private val refreshRateController = RefreshRateController()
     private val gpuFloorController = GpuFloorController()
     private val cpuFloorController = CpuFloorController()
     private val telemetryReader = TelemetryReader()
@@ -194,11 +210,102 @@ class TunerViewModel(
     private val _autoTdpDefault = MutableStateFlow(false)
     val autoTdpDefault: StateFlow<Boolean> = _autoTdpDefault
 
+    /**
+     * True when the tier shown as selected is NOT in force on the device — the saved caps read fully uncapped
+     * (GitHub #25: after a restart the app showed Custom + Power Target ON over stock clocks). The decision is
+     * the pure, conservative [com.kei.pulse.model.AppliedTruth]; this only feeds it the live values the screen
+     * already refreshes every second.
+     *
+     * Raised only after the mismatch has HELD for [TIER_TRUTH_SETTLE_MS]: opening PULSE over a running game
+     * makes the watcher hand the clocks back, and for a beat the device legitimately reads uncapped. Cleared
+     * immediately. Everything this collector reads is declared ABOVE it (the Main.immediate init-order rule).
+     */
+    private val _tierNotApplied = MutableStateFlow(false)
+    val tierNotApplied: StateFlow<Boolean> = _tierNotApplied
+
+    init {
+        viewModelScope.launch {
+            combine(state, edits, _activeTier, _autoTdpDefault) { s, pending, tier, autoTdp ->
+                !s.isLoading && s.isPServerAvailable && com.kei.pulse.model.AppliedTruth.tierNotApplied(
+                    tier = tier,
+                    autoTdpDefault = autoTdp,
+                    hasPendingEdits = pending.isNotEmpty(),
+                    lastAppliedProfileId = s.lastAppliedDisplayProfileId,
+                    policies = s.policies,
+                    expected = s.currentValues,
+                    actual = s.actualValues,
+                )
+            }.distinctUntilChanged().collectLatest { stale ->
+                if (stale) delay(TIER_TRUTH_SETTLE_MS)
+                _tierNotApplied.value = stale
+            }
+        }
+    }
+
     private val _autoTdpFpsTarget = MutableStateFlow(60)
     val autoTdpFpsTarget: StateFlow<Int> = _autoTdpFpsTarget
 
-    /** AutoTDP FPS-target options for this device's SoC (Odin: 30/40/60/90/120; 8 Gen 2: 60/90/120). */
-    val autoTdpFpsOptions: List<Int> = PerAppConfig.fpsTargetsFor(repository.socModel())
+    /**
+     * AutoTDP FPS-target options for this device — DERIVED from the panel rates it can actually reach (a
+     * 120 Hz panel paces 30/40/60/120; see [FpsEnforcementPlan]'s divisor law). On the Thor
+     * `effectivePanelRates()` narrows that to the vendor tile's ceiling, so the grid is {30,40,60,120} with
+     * the tile at 120 and {30,60} with it at 60. Same call the Quick Access bar makes, so the two surfaces
+     * cannot drift.
+     *
+     * A StateFlow rather than a plain val because the true tile ceiling needs a ROOT read, and PServer's
+     * `transact` blocks with no timeout — doing that during construction would put an ANR on the main
+     * thread of the one device with the most fragile display state. The seed uses the non-blocking
+     * Display-API ceiling (which errs narrow, never wide) and the authoritative value lands moments later
+     * off-main.
+     */
+    private val _autoTdpFpsOptions = MutableStateFlow(
+        PerAppConfig.fpsTargetsFor(
+            repository.socModel(),
+            refreshRateController.effectivePanelRates(allowRootRead = false),
+        ),
+    )
+    val autoTdpFpsOptions: StateFlow<List<Int>> = _autoTdpFpsOptions
+
+    /** The panel's real, reachable refresh modes — the only rates the UI offers (same seeding as the fps grid). */
+    private val _refreshRateOptions = MutableStateFlow(
+        com.kei.pulse.model.RefreshRatePlan.offeredRates(
+            refreshRateController.effectivePanelRates(allowRootRead = false),
+            com.kei.pulse.model.DeviceProfiles.forSoc(repository.socModel()).panelRates,
+        ),
+    )
+    val refreshRateOptions: StateFlow<List<Int>> = _refreshRateOptions
+
+    /**
+     * PServer is present but the SoC is none PULSE is tested on (see [com.kei.pulse.model.TestedDevices]) — the
+     * main screen says so, rather than letting fan and frame-cap controls fail silently.
+     */
+    val untestedDevice: Boolean =
+        com.kei.pulse.model.DeviceProfiles.forSoc(repository.socModel()) === com.kei.pulse.model.DeviceProfiles.UNKNOWN
+
+    /** Every real panel mode the device has (not tile-bounded) — the per-app dialog keeps a saved one (C9). */
+    val refreshRateModes: List<Int> = com.kei.pulse.model.DeviceProfiles.forSoc(repository.socModel()).panelRates
+
+    init {
+        refreshPanelOptions()
+    }
+
+    /**
+     * Re-derive the fps-target and refresh chips from the live panel. Called at construction AND on every
+     * return to the screen ([com.kei.pulse.MainActivity.onResume]): on the Thor the vendor tile / AYN's
+     * dual-screen assistant moves the ceiling 120↔60 at runtime, and a grid read once went stale (2026-11-15).
+     */
+    fun refreshPanelOptions() {
+        // Explicitly Dispatchers.IO, NOT the default: viewModelScope is Main.immediate, which would run
+        // this synchronously during construction and reintroduce exactly the blocking call it avoids.
+        viewModelScope.launch(Dispatchers.IO) {
+            val reachable = refreshRateController.effectivePanelRates()
+            _autoTdpFpsOptions.value = PerAppConfig.fpsTargetsFor(repository.socModel(), reachable)
+            _refreshRateOptions.value = com.kei.pulse.model.RefreshRatePlan.offeredRates(
+                reachable,
+                com.kei.pulse.model.DeviceProfiles.forSoc(repository.socModel()).panelRates,
+            )
+        }
+    }
 
     /** Whether to show per-mode watt caps on the AutoTDP chips — only the Odin enforces them. */
     val autoTdpShowWattCaps: Boolean =
@@ -218,6 +325,15 @@ class TunerViewModel(
     fun setPulseEnabled(enabled: Boolean, onSaved: () -> Unit = {}) {
         viewModelScope.launch {
             settingsStorage.persistPulseEnabled(enabled)
+            // The OFF edge handed the device back to stock (the service's revertToStock), so the ON edge must put the
+            // ambient mode the UI shows back on the device — exactly as disabling the AutoTDP default re-applies the tier
+            // below. Without it the Odin (2026-11-21) ran stock clocks under a "Custom · Power Target 69 %" label, and a
+            // game bound right after captured those stock clocks as the state to restore on exit. Started before [onSaved]
+            // starts the watcher; the game binds when the user returns to it (PULSE's own UI is neutral), seconds later, so
+            // that bind snapshots the tier, not stock. The main screen's "saved but not applied" notice is the backstop.
+            if (enabled) {
+                if (_autoTdpDefault.value) releaseManualCapsToStock() else applyTier(_activeTier.value)
+            }
             onSaved()
         }
     }
@@ -241,6 +357,21 @@ class TunerViewModel(
                 applyTier(_activeTier.value)
             }
             onSaved()
+        }
+    }
+
+    /**
+     * The 2.0 Mode tiles: picking a tier while the AutoTDP default is on leaves AutoTDP FOR that tier in one
+     * step. Same path as [setAutoTdpDefault] (false) — persist the default off, then [applyTier] — except it
+     * applies the PICKED tier instead of re-applying the old one, so there is exactly one tier apply (calling
+     * setAutoTdpDefault(false) then applyTier(new) would run two applies from two coroutines, and the old
+     * tier's could land last: the device in one mode while the UI shows another).
+     */
+    fun leaveAutoTdpForTier(tier: PowerTier, onApplied: (String) -> Unit = {}) {
+        _autoTdpDefault.value = false
+        viewModelScope.launch {
+            settingsStorage.persistAutoTdpDefaultEnabled(false)
+            applyTier(tier, onApplied)
         }
     }
 
@@ -280,6 +411,9 @@ class TunerViewModel(
             selectedValues = full,
             isReset = true,
             appliedDisplayProfileId = ProfileStateResolver.MANUAL_PROFILE_ID,
+            // AutoTDP takes the clocks: the manual floors are released with the caps (and come back when
+            // AutoTDP is switched off, via applyTier on the active tier).
+            floors = com.kei.pulse.model.FloorPlan.Apply.Release,
         )
     }
 
@@ -440,6 +574,24 @@ class TunerViewModel(
                 if (_powerTargetPercent.value != s.powerTargetPercent) {
                     _powerTargetPercent.value = s.powerTargetPercent
                 }
+                // The remaining side controls change outside the app too (a QS-tile or Quick Access tier
+                // switch clears or restores them via SettingsStorage.persistAmbientTier) — mirror them so a
+                // chip never shows a lock/floor the device no longer holds (GitHub #26's class).
+                if (_powerTargetCpuOnly.value != s.powerTargetCpuOnly) {
+                    _powerTargetCpuOnly.value = s.powerTargetCpuOnly
+                }
+                if (_gpuLocked.value != s.gpuLocked) {
+                    _gpuLocked.value = s.gpuLocked
+                }
+                if (_gpuFloorPercent.value != s.gpuFloorPercent) {
+                    _gpuFloorPercent.value = s.gpuFloorPercent
+                }
+                if (_cpuFloorPercent.value != s.cpuFloorPercent) {
+                    _cpuFloorPercent.value = s.cpuFloorPercent
+                }
+                if (_primeCoreBoostLimited.value != s.primeCoreBoostLimited) {
+                    _primeCoreBoostLimited.value = s.primeCoreBoostLimited
+                }
             }
         }
     }
@@ -518,6 +670,9 @@ class TunerViewModel(
             isReset = percent >= 100,
             appliedDisplayProfileId = ProfileStateResolver.MANUAL_PROFILE_ID,
             persistAsCustom = true,
+            // GitHub #24: the slider used to leave the GPU floor at its slowest level on every tap (the
+            // apply widens it and nothing re-pinned). The chips still shown as set must still hold.
+            floors = com.kei.pulse.model.FloorPlan.Apply.Hold(com.kei.pulse.model.FloorPlan.Held.of(currentSideControls())),
         )
         result.onSuccess { outcome ->
             _activeTier.value = PowerTier.CUSTOM
@@ -626,14 +781,8 @@ class TunerViewModel(
     }
 
     /** GPU power-level index (0 = fastest) for a floor percentage; widest level when cleared. */
-    private fun gpuFloorLevelFor(gpu: CpuPolicyInfo, percent: Int): Int {
-        val asc = gpu.supportedFrequencies
-        val n = asc.size
-        if (percent <= 0 || asc.isEmpty()) return (n - 1).coerceAtLeast(0)
-        val targetFreq = gpu.selectableMaxFreq * percent / 100
-        val pos = asc.indices.minByOrNull { kotlin.math.abs(asc[it] - targetFreq) } ?: 0
-        return (n - 1 - pos).coerceIn(0, (n - 1).coerceAtLeast(0))
-    }
+    private fun gpuFloorLevelFor(gpu: CpuPolicyInfo, percent: Int): Int =
+        com.kei.pulse.model.FloorPlan.gpuFloorLevel(gpu, percent) // one math for the chip, the apply re-pin and the exit restore
 
     /**
      * Re-apply the Custom min-side controls that a preset apply releases. The max-side caps
@@ -793,8 +942,7 @@ class TunerViewModel(
             val cal = withContext(Dispatchers.IO) { runFanSweep() }
             settingsStorage.persistFanCurve(cal.recommendedCurve)
             _fanCalibrating.value = false
-            transientMessage.value =
-                "Fan calibrated · idle ${cal.minSpinPercent}% · comfort ${cal.comfortPercent}% · ${cal.maxRpm} RPM max"
+            transientMessage.value = cal.message()
             transientError.value = null
             onDone() // restart the watcher so the new curve + Custom mode re-engage and retake the fan
         }
@@ -911,6 +1059,8 @@ class TunerViewModel(
                 selectedValues = values,
                 isReset = tier == PowerTier.MAX,
                 appliedDisplayProfileId = ProfileStateResolver.MANUAL_PROFILE_ID,
+                // A preset releases the side controls (TierTransition.afterPreset clears their flags below).
+                floors = com.kei.pulse.model.FloorPlan.Apply.Release,
             )
             result.onSuccess { outcome ->
                 edits.value = emptyMap()
@@ -1029,6 +1179,9 @@ class TunerViewModel(
                 appliedDisplayProfileId = appliedProfile?.id ?: ProfileStateResolver.MANUAL_PROFILE_ID,
                 // A pure manual apply (no profile matched) is the user's Custom setup — snapshot it.
                 persistAsCustom = appliedProfile == null,
+                // The lock was already re-pinned after this apply (reapplyGpuLock below); the FLOOR was not,
+                // so its chip stayed lit over a widened node. Both now come back through the one contract.
+                floors = com.kei.pulse.model.FloorPlan.Apply.Hold(com.kei.pulse.model.FloorPlan.Held.of(currentSideControls())),
             )
             applyResult.onSuccess { outcome ->
                 edits.value = emptyMap()
@@ -1059,16 +1212,16 @@ class TunerViewModel(
     fun createUserProfile(name: String, state: TunerState) {
         val trimmedName = name.trim()
         if (trimmedName.isBlank()) {
-            transientError.value = "Profile name is required"
+            transientError.value = "Give the setup a name"
             return
         }
         viewModelScope.launch {
             if (hasDuplicateProfileName(trimmedName, excludedId = null, state = state)) {
-                transientError.value = "Profile name already exists"
+                transientError.value = "A setup with that name already exists"
                 return@launch
             }
             repository.createUserProfile(trimmedName, state.currentValues)
-            transientMessage.value = "Saved profile \"$trimmedName\""
+            transientMessage.value = "Saved setup \"$trimmedName\""
             transientError.value = null
         }
     }
@@ -1076,16 +1229,16 @@ class TunerViewModel(
     fun updateProfile(profileId: String, name: String, state: TunerState) {
         val trimmedName = name.trim()
         if (trimmedName.isBlank()) {
-            transientError.value = "Profile name is required"
+            transientError.value = "Give the setup a name"
             return
         }
         viewModelScope.launch {
             if (hasDuplicateProfileName(trimmedName, excludedId = profileId, state = state)) {
-                transientError.value = "Profile name already exists"
+                transientError.value = "A setup with that name already exists"
                 return@launch
             }
             repository.updateProfile(profileId, trimmedName, state.currentValues)
-            transientMessage.value = "Updated profile \"$trimmedName\""
+            transientMessage.value = "Updated setup \"$trimmedName\""
             transientError.value = null
         }
     }
@@ -1093,7 +1246,7 @@ class TunerViewModel(
     fun deleteProfile(profileId: String) {
         viewModelScope.launch {
             repository.deleteProfile(profileId)
-            transientMessage.value = "Deleted profile"
+            transientMessage.value = "Deleted setup"
             transientError.value = null
         }
     }
@@ -1107,7 +1260,7 @@ class TunerViewModel(
     fun resetProfilesToDefault() {
         viewModelScope.launch {
             repository.resetProfilesToDefault()
-            transientMessage.value = "Restored bundled profiles and removed custom profiles"
+            transientMessage.value = "Deleted all saved setups"
             transientError.value = null
         }
     }
@@ -1119,9 +1272,9 @@ class TunerViewModel(
     suspend fun importProfilesJson(rawJson: String): Int {
         val importedCount = repository.importProfilesJson(rawJson)
         transientMessage.value = if (importedCount == 1) {
-            "Imported 1 profile"
+            "Imported 1 setup"
         } else {
-            "Imported $importedCount profiles"
+            "Imported $importedCount setups"
         }
         transientError.value = null
         return importedCount
@@ -1137,6 +1290,12 @@ class TunerViewModel(
     fun setApplyLastProfileOnBoot(enabled: Boolean) {
         viewModelScope.launch {
             settingsStorage.persistApplyLastProfileOnBoot(enabled)
+        }
+    }
+
+    fun setDetailedLogging(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStorage.persistDetailedLogging(enabled)
         }
     }
 
@@ -1180,6 +1339,11 @@ class TunerViewModel(
 
     fun setOverlayEnabled(enabled: Boolean) {
         viewModelScope.launch { settingsStorage.persistOverlayEnabled(enabled) }
+    }
+
+    /** Overlay scope: only over apps with a per-app profile (off = every app). The watcher re-reads it per tick. */
+    fun setOverlayProfiledAppsOnly(enabled: Boolean) {
+        viewModelScope.launch { settingsStorage.persistOverlayProfiledAppsOnly(enabled) }
     }
 
     fun setQuickAccess(enabled: Boolean) {
@@ -1235,6 +1399,11 @@ class TunerViewModel(
         viewModelScope.launch { settingsStorage.persistOverlayOpacity(opacity) }
     }
 
+    /** The Detailed or Full overlay's size; the showing overlay follows within a tick. */
+    fun setOverlayScale(preset: com.kei.pulse.model.OverlayPreset, percent: Int) {
+        viewModelScope.launch { settingsStorage.persistOverlayScale(preset, percent) }
+    }
+
     fun refreshLiveState() {
         repository.refreshLiveValues()
     }
@@ -1261,9 +1430,9 @@ class TunerViewModel(
         commandOutput: String?,
     ): String {
         val base = if (appliedProfile != null) {
-            "Applied profile: ${appliedProfile.name}"
+            "Applied ${appliedProfile.name}"
         } else {
-            "Applied profile: Manual"
+            "Applied manual limits"
         }
         return commandOutput?.takeIf { it.isNotBlank() }?.let { "$base | log: ${it.take(120)}" } ?: base
     }
@@ -1293,11 +1462,12 @@ class TunerViewModel(
             repository: PerformanceRepository,
             settingsStorage: SettingsStorage,
             perAppConfigStorage: PerAppConfigStorage? = null,
+            refreshRateController: RefreshRateController = RefreshRateController(),
         ): ViewModelProvider.Factory {
             return object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                    return TunerViewModel(repository, settingsStorage, perAppConfigStorage) as T
+                    return TunerViewModel(repository, settingsStorage, perAppConfigStorage, refreshRateController) as T
                 }
             }
         }

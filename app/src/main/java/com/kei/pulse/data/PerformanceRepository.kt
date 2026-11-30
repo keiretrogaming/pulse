@@ -1,10 +1,12 @@
 package com.kei.pulse.data
 
 import com.kei.pulse.model.CpuPolicyInfo
+import com.kei.pulse.model.FloorPlan
 import com.kei.pulse.model.PerformanceProfile
 import com.kei.pulse.model.PowerTier
 import com.kei.pulse.model.ProfileStateResolver
 import com.kei.pulse.model.ProfileSource
+import com.kei.pulse.model.SnapshotCaps
 import com.kei.pulse.model.TunerState
 import com.kei.pulse.root.PerformanceCommandBuilder
 import com.kei.pulse.root.RootCommandRunner
@@ -17,6 +19,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 private data class StorageState(
@@ -47,11 +50,25 @@ class PerformanceRepository(
     private val commandBuilder: PerformanceCommandBuilder,
     private val rootCommandRunner: RootCommandRunner,
     private val governorController: GovernorController,
+    private val settingsStorage: SettingsStorage,
+    private val gpuFloorController: GpuFloorController = GpuFloorController(),
+    private val cpuFloorController: CpuFloorController = CpuFloorController(),
 ) {
     companion object {
         @Volatile
         private var processCachedPolicies: List<CpuPolicyInfo> = emptyList()
+
+        private const val TAG = "PulseFloor"
     }
+
+    /**
+     * The GPU floor pin the most recent apply through this repository left on the device. The watcher's
+     * bound-session cap re-assert reads it so that holding a binding's caps every ~2 s ALSO holds the floor
+     * that binding applied (the re-assert script widens `min_pwrlevel` like any apply).
+     */
+    @Volatile
+    var lastGpuPin: FloorPlan.GpuPin = FloorPlan.GpuPin.None
+        private set
 
     data class ApplyOutcome(
         val actualValues: Map<Int, Int>,
@@ -179,6 +196,9 @@ class PerformanceRepository(
             selectedValues = tierFrequencies(tier, policies),
             isReset = tier == PowerTier.MAX,
             appliedDisplayProfileId = ProfileStateResolver.MANUAL_PROFILE_ID,
+            // A preset is governed by the tier: it RELEASES the GPU lock/floor and the CPU floor
+            // (TierTransition.afterPreset). Ambient callers persist the cleared flags to match.
+            floors = FloorPlan.Apply.Release,
         ).onSuccess {
             // Re-assert the preset's smart-default governor (the vendor daemon resets governors,
             // like the GPU min_pwrlevel stomp). Governors respect scaling_max_freq, so the caps
@@ -215,16 +235,67 @@ class PerformanceRepository(
             isReset = false,
             appliedDisplayProfileId = ProfileStateResolver.MANUAL_PROFILE_ID,
             persistAsCustom = true,
+            // Switching INTO Custom: the floors to pin are the SAVED Custom ones — the live flags still
+            // describe the outgoing tier (a preset cleared them). This is what makes a per-app Custom
+            // binding, the QS tile and the Quick Access bar behave like the in-app Custom restore.
+            floors = customFloors(),
         )
     }
 
+    /** Whether the device's root channel is there (cheap: no command is run). */
+    val isRootAvailable: Boolean get() = rootCommandRunner.isAvailable
+
     /**
-     * Live GPU scaling-max readback (kHz) for the Quick Access GPU-cap stepper — one node read, so the
-     * stepper's shown value is what the device actually holds. Null when policies aren't detected yet.
+     * Apply [tier] device-wide the way the main app does: a preset through [applyTier] (its caps, reset semantics and
+     * smart-default governor), Custom through the saved Custom map plus the governor saved for Custom. The Quick Access
+     * bar, the Quick Settings tile and a game exit all land here.
      */
-    fun readCurrentGpuCapKhz(): Int? {
-        val gpu = processCachedPolicies.firstOrNull { it.isGpu } ?: return null
-        return detector.readCurrentMaxValues(listOf(gpu))[gpu.id]
+    suspend fun applyAmbientTier(tier: PowerTier): Result<ApplyOutcome> {
+        if (tier != PowerTier.CUSTOM) return applyTier(tier)
+        return restoreCustomValues().onSuccess {
+            settingsStorage.customTuning.first().governorLabel?.let { label ->
+                GovernorController.OPTIONS.firstOrNull { it.label == label }?.let { option ->
+                    governorController.setGovernor(resolvePolicies(), option)
+                }
+            }
+        }
+    }
+
+    /** False = the user never set anything up in Custom, so there is nothing to restore. */
+    suspend fun hasSavedCustom(): Boolean = profileStorage.customValues.first().isNotEmpty()
+
+    /** Every domain's full clock: what AutoTDP leaves the device at between games. */
+    fun openClocks(): Map<Int, Int> = resolvePolicies().associate { it.id to it.selectableMaxFreq }
+
+    /** Hand the manual caps and floors back so AutoTDP starts from open clocks (the main app's own AutoTDP switch). */
+    suspend fun releaseForAutoTdp(): Result<ApplyOutcome> {
+        if (!rootCommandRunner.isAvailable) return Result.failure(IllegalStateException("PServer not available"))
+        val policies = resolvePolicies()
+        if (policies.isEmpty()) return Result.failure(IllegalStateException("No CPU clusters found"))
+        return applyValues(
+            policies = policies,
+            selectedValues = policies.associate { it.id to it.selectableMaxFreq },
+            isReset = true,
+            appliedDisplayProfileId = ProfileStateResolver.MANUAL_PROFILE_ID,
+            floors = FloorPlan.Apply.Release,
+        )
+    }
+
+    /** The min-side controls of the user's saved Custom setup — the source of truth outside the ViewModel. */
+    suspend fun customFloors(): FloorPlan.Apply =
+        FloorPlan.Apply.Hold(FloorPlan.Held.of(settingsStorage.customTuning.first()))
+
+    /**
+     * The min-side controls in force for the AMBIENT (out-of-game) state, from the persisted flags — what a
+     * hand-back (game exit, wake, boot, the tile dialog) must leave on the device. Nothing is held while
+     * AutoTDP is the global default (see [FloorPlan.ambientHeld]).
+     */
+    suspend fun ambientFloors(afterReboot: Boolean = false): FloorPlan.Apply.Hold {
+        val s = settingsStorage.settings.first()
+        return FloorPlan.Apply.Hold(
+            FloorPlan.ambientHeld(s.gpuLocked, s.gpuFloorPercent, s.cpuFloorPercent, s.autoTdpDefaultEnabled),
+            afterReboot = afterReboot,
+        )
     }
 
     /**
@@ -251,6 +322,7 @@ class PerformanceRepository(
             isReset = false,
             appliedDisplayProfileId = ProfileStateResolver.MANUAL_PROFILE_ID,
             persistAsCustom = true,
+            floors = customFloors(), // a GPU-cap step is a Custom edit: the lock/floor follows the new cap
         )
     }
 
@@ -268,6 +340,49 @@ class PerformanceRepository(
         val policies = resolvePolicies()
         return policies.associate { it.id to it.currentMaxFreq }
     }
+
+    /**
+     * The live per-policy caps for a PRE-GAME snapshot, a heat-throttle reading corrected against the caps PULSE set
+     * ([SnapshotCaps]): the last applied map, plus [ambientTier]'s own caps ([SnapshotCaps.ambientTier]; null for
+     * Custom or an unknown label). A raw read recorded the thermal limit as the user's cap (2026-11-23).
+     */
+    suspend fun readSnapshotValues(ambientTier: PowerTier?): SnapshotCaps.Result {
+        val policies = resolvePolicies()
+        val cpuMax = cpuHardwareMax(policies)
+        val tierCaps = ambientTier?.let { tierFrequencies(it, policies) }
+        return SnapshotCaps.sanitize(
+            captured = policies.associate { it.id to it.currentMaxFreq },
+            cpuMax = cpuMax,
+            intents = SnapshotCaps.captureIntents(profileStorage.lastValues.first(), cpuMax, tierCaps),
+        )
+    }
+
+    /**
+     * The live caps right after a binding's apply (the per-app cap hold's capture), a throttle reading corrected
+     * against the map that apply just wrote — a hot chip read under a Max binding was held as a session cap.
+     */
+    suspend fun readAppliedValues(): SnapshotCaps.Result {
+        val policies = resolvePolicies()
+        val cpuMax = cpuHardwareMax(policies)
+        return SnapshotCaps.sanitize(
+            captured = policies.associate { it.id to it.currentMaxFreq },
+            cpuMax = cpuMax,
+            intents = SnapshotCaps.captureIntents(profileStorage.lastValues.first(), cpuMax, tierCaps = null),
+        )
+    }
+
+    /**
+     * A STORED snapshot's caps healed at exit against [ambientTier]'s own caps — for a snapshot an older build took on
+     * a hot chip (it carries the throttle). Null tier (Custom / unknown) = the values as stored.
+     */
+    fun healSnapshotValues(values: Map<Int, Int>, ambientTier: PowerTier?): SnapshotCaps.Result {
+        if (ambientTier == null) return SnapshotCaps.Result(values, emptyMap())
+        val policies = resolvePolicies()
+        return SnapshotCaps.sanitize(values, cpuHardwareMax(policies), listOf(tierFrequencies(ambientTier, policies)))
+    }
+
+    private fun cpuHardwareMax(policies: List<CpuPolicyInfo>): Map<Int, Int> =
+        policies.filterNot { it.isGpu }.associate { it.id to it.selectableMaxFreq }
 
     /** Detected CPU+GPU policies (process-cached), e.g. for the overlay telemetry feed. */
     fun currentPolicies(): List<CpuPolicyInfo> = resolvePolicies()
@@ -288,11 +403,43 @@ class PerformanceRepository(
             selectedValues = profile.maxFrequencies,
             isReset = profileId == ProfileStateResolver.STOCK_PROFILE_ID,
             appliedDisplayProfileId = profileId,
+            floors = FloorPlan.Apply.Release, // a per-app profile / Stock: session- or hand-back-scoped
         )
     }
 
-    /** Re-applies a raw frequency snapshot, e.g. restoring pre-launch state after a per-app switch. */
-    suspend fun applyRawValues(values: Map<Int, Int>, appliedDisplayProfileId: String?): Result<ApplyOutcome> {
+    /**
+     * DEV A/B only (`stock=vendor`, [com.kei.pulse.model.VendorStock]): every clock back through the Stock profile —
+     * uncapped, the CPU nodes handed back writable to the vendor — WITHOUT recording it as the user's last apply. The
+     * run's end puts the user's own state back, and a persisted stock map would read as their intent at the next
+     * snapshot ([SnapshotCaps.captureIntents]).
+     */
+    suspend fun applyStockTransient(): Result<ApplyOutcome> {
+        if (!rootCommandRunner.isAvailable) {
+            return Result.failure(IllegalStateException("PServer not available"))
+        }
+        val state = observeState().first()
+        val stock = state.displayProfiles.firstOrNull { it.id == ProfileStateResolver.STOCK_PROFILE_ID }
+            ?: return Result.failure(IllegalStateException("Stock profile is unavailable"))
+        return applyValuesInternal(
+            policies = state.policies,
+            selectedValues = stock.maxFrequencies,
+            isReset = true,
+            appliedDisplayProfileId = ProfileStateResolver.STOCK_PROFILE_ID,
+            persistNormalState = false,
+            floors = FloorPlan.Apply.Release,
+        )
+    }
+
+    /**
+     * Re-applies a raw frequency snapshot, e.g. restoring pre-launch state after a per-app switch. [floors]
+     * is what the device must hold afterwards — a game-exit restore passes [ambientFloors] so the user's
+     * GPU floor comes back with the caps (GitHub #24: it used to stay at the slowest level).
+     */
+    suspend fun applyRawValues(
+        values: Map<Int, Int>,
+        appliedDisplayProfileId: String?,
+        floors: FloorPlan.Apply,
+    ): Result<ApplyOutcome> {
         if (!rootCommandRunner.isAvailable) {
             return Result.failure(IllegalStateException("PServer not available"))
         }
@@ -309,6 +456,7 @@ class PerformanceRepository(
             selectedValues = filtered,
             isReset = appliedDisplayProfileId == ProfileStateResolver.STOCK_PROFILE_ID,
             appliedDisplayProfileId = appliedDisplayProfileId,
+            floors = floors,
         )
     }
 
@@ -332,12 +480,17 @@ class PerformanceRepository(
         }
     }
 
+    /**
+     * THE apply choke point. [floors] has NO default on purpose — every caller must say what the min side
+     * owes after the apply ([FloorPlan.Apply]); see [FloorPlan] for why a forgotten re-pin is a field bug.
+     */
     suspend fun applyValues(
         policies: List<CpuPolicyInfo>,
         selectedValues: Map<Int, Int>,
         isReset: Boolean,
         appliedDisplayProfileId: String?,
         persistAsCustom: Boolean = false,
+        floors: FloorPlan.Apply,
     ): Result<ApplyOutcome> {
         return applyValuesInternal(
             policies = policies,
@@ -346,7 +499,98 @@ class PerformanceRepository(
             appliedDisplayProfileId = appliedDisplayProfileId,
             persistNormalState = true,
             persistAsCustom = persistAsCustom,
+            floors = floors,
         )
+    }
+
+    /**
+     * Pin the floors with NO cap apply — for a hand-back that had nothing to re-apply (a session that
+     * captured no clock snapshot). The GPU floor is clamped to the LIVE ceiling.
+     */
+    suspend fun reassertFloors(floors: FloorPlan.Apply.Hold) {
+        if (!floors.held.any || !rootCommandRunner.isAvailable) return
+        val policies = resolvePolicies()
+        val gpu = policies.firstOrNull { it.isGpu }
+        val live = withContext(Dispatchers.IO) {
+            if (gpu != null) detector.readCurrentMaxValues(listOf(gpu)) else emptyMap()
+        }
+        val gpuPin = gpuPinFor(policies, live, floors)
+        runCatching {
+            withContext(Dispatchers.IO) {
+                when (gpuPin) {
+                    is FloorPlan.GpuPin.Floor -> gpuFloorController.setFloorLevel(gpu!!.policyPath, gpuPin.level)
+                    FloorPlan.GpuPin.LockToCap -> gpuFloorController.lockToCurrentCap(gpu!!.policyPath)
+                    FloorPlan.GpuPin.None -> Unit
+                }
+            }
+        }.onFailure { PulseLog.e(TAG, "floor reassert failed", it) }
+        lastGpuPin = gpuPin
+        // No apply ran, so nothing says the CPU floor survived — treat it like a reboot and re-raise it.
+        settleFloors(policies, live, isReset = false, floors = floors.copy(afterReboot = true), gpuPin = gpuPin, source = "reassert")
+    }
+
+    /**
+     * Restore-verify half of the floor contract: does the GPU floor read what [floors] says it must? Returns
+     * a compact miss ("gpuFloor:13!=8") or null when it matches or cannot be checked. Costs root reads ONLY
+     * when a GPU lock/floor is actually set — a user with neither pays nothing.
+     */
+    suspend fun gpuFloorMiss(floors: FloorPlan.Apply.Hold): String? {
+        val held = floors.held
+        if (!held.gpuLocked && held.gpuFloorPercent <= 0) return null
+        if (!rootCommandRunner.isAvailable) return null
+        val gpu = resolvePolicies().firstOrNull { it.isGpu } ?: return null
+        return withContext(Dispatchers.IO) {
+            val capLevel = detector.readCurrentMaxValues(listOf(gpu))[gpu.id]?.let { FloorPlan.levelForFreq(gpu, it) }
+            val want = FloorPlan.expectedMinLevel(FloorPlan.gpuPin(held, gpu, capLevel), gpu, capLevel)
+            val got = gpuFloorController.readMinLevel(gpu.policyPath)
+            if (want != null && got != null && got != want) "gpuFloor:$got!=$want" else null
+        }
+    }
+
+    /**
+     * The post-apply half of the floor contract. The GPU floor itself was written INSIDE the apply script
+     * ([PerformanceCommandBuilder.buildApplyScript]'s `gpuPin`), so what is left here is (1) reading the node
+     * back — a pin that did not stick is logged as an error, never assumed — and (2) the CPU floor, which only
+     * a reset apply or a reboot actually loses. Touches the device ONLY when a side control is set, so the
+     * common apply costs nothing extra. Never throws: a failed check must not fail a successful cap apply.
+     */
+    private suspend fun settleFloors(
+        policies: List<CpuPolicyInfo>,
+        applied: Map<Int, Int>,
+        isReset: Boolean,
+        floors: FloorPlan.Apply,
+        gpuPin: FloorPlan.GpuPin,
+        source: String,
+    ) {
+        val hold = floors as? FloorPlan.Apply.Hold ?: return
+        if (!hold.held.any) return
+        runCatching {
+            withContext(Dispatchers.IO) {
+                val parts = mutableListOf<String>()
+                val gpu = policies.firstOrNull { it.isGpu }
+                if (gpu != null && gpu.id in applied && gpuPin != FloorPlan.GpuPin.None) {
+                    val capLevel = applied[gpu.id]?.let { FloorPlan.levelForFreq(gpu, it) }
+                    val want = FloorPlan.expectedMinLevel(gpuPin, gpu, capLevel)
+                    val got = gpuFloorController.readMinLevel(gpu.policyPath)
+                    val ok = want == null || got == null || got == want
+                    parts += "gpu=${if (gpuPin is FloorPlan.GpuPin.Floor) "floor" else "lock"} want=${want ?: "?"} got=${got ?: "?"} ok=$ok"
+                    if (!ok) PulseLog.e(TAG, "GPU floor pin did not stick ($source): want=$want got=$got")
+                }
+                if (FloorPlan.cpuFloorOwed(hold.held, isReset, hold.afterReboot)) {
+                    cpuFloorController.setFloor(policies, hold.held.cpuFloorPercent)
+                    parts += "cpuFloor=${hold.held.cpuFloorPercent}%"
+                }
+                if (parts.isNotEmpty()) PulseLog.i(TAG, "pin ($source) ${parts.joinToString(" ")}")
+            }
+        }.onFailure { PulseLog.e(TAG, "floor check failed ($source)", it) }
+    }
+
+    /** The GPU pin [floors] owes for an apply that writes [applied] — None unless the apply writes the GPU. */
+    private fun gpuPinFor(policies: List<CpuPolicyInfo>, applied: Map<Int, Int>, floors: FloorPlan.Apply): FloorPlan.GpuPin {
+        val hold = floors as? FloorPlan.Apply.Hold ?: return FloorPlan.GpuPin.None
+        val gpu = policies.firstOrNull { it.isGpu } ?: return FloorPlan.GpuPin.None
+        val capLevel = applied[gpu.id]?.let { FloorPlan.levelForFreq(gpu, it) } ?: return FloorPlan.GpuPin.None
+        return FloorPlan.gpuPin(hold.held, gpu, capLevel)
     }
 
     private suspend fun applyValuesInternal(
@@ -356,6 +600,7 @@ class PerformanceRepository(
         appliedDisplayProfileId: String?,
         persistNormalState: Boolean,
         persistAsCustom: Boolean = false,
+        floors: FloorPlan.Apply,
     ): Result<ApplyOutcome> {
         val filtered = selectedValues.filterKeys { policyId -> policies.any { it.id == policyId } }
         // Hold a CPU cap against the vendor perflock: lower the PRIME cluster's scaling_min (and 444-lock it)
@@ -369,8 +614,13 @@ class PerformanceRepository(
         } else {
             setOfNotNull(cpuPolicies.maxByOrNull { it.selectableMaxFreq }?.id)
         }
-        val script = commandBuilder.buildApplyScript(policies, filtered, isReset, lowerMinPolicyIds)
+        // THE FLOOR CONTRACT: the script widens the GPU floor to set the ceiling, then re-pins whatever the
+        // caller says must still hold — in the same script (see FloorPlan / the builder's gpuPin).
+        val gpuPin = gpuPinFor(policies, filtered, floors)
+        val script = commandBuilder.buildApplyScript(policies, filtered, isReset, lowerMinPolicyIds, gpuPin)
         return rootCommandRunner.executeScript(script).mapCatching { output ->
+            // Only an apply that WROTE the GPU changed its floor; a CPU-only map left min_pwrlevel alone.
+            if (policies.any { it.isGpu && it.id in filtered }) lastGpuPin = gpuPin
             if (persistNormalState) {
                 profileStorage.persistLastValues(filtered)
                 profileStorage.persistLastAppliedDisplayProfile(appliedDisplayProfileId)
@@ -379,6 +629,8 @@ class PerformanceRepository(
             if (persistAsCustom) {
                 profileStorage.persistCustomValues(filtered)
             }
+            // Read the pinned floor back, and re-raise the CPU floor if this apply (a reset) handed it back.
+            settleFloors(policies, filtered, isReset, floors, gpuPin, source = "apply")
             val actualValues = detector.readCurrentMaxValues(policies)
             refreshLiveValues()
             ApplyOutcome(
@@ -418,10 +670,12 @@ class PerformanceRepository(
             isReset = sleepProfile.id == ProfileStateResolver.STOCK_PROFILE_ID,
             appliedDisplayProfileId = sleepProfile.id,
             persistNormalState = false,
+            floors = FloorPlan.Apply.Release, // asleep: nothing to hold; the wake restore puts floors back
         )
     }
 
-    suspend fun restorePreSleepState(): Result<ApplyOutcome> {
+    /** [floors]: what the wake hand-back must leave pinned (the caller knows whether a game is bound). */
+    suspend fun restorePreSleepState(floors: FloorPlan.Apply): Result<ApplyOutcome> {
         if (!rootCommandRunner.isAvailable) {
             return Result.failure(IllegalStateException("PServer not available"))
         }
@@ -446,6 +700,7 @@ class PerformanceRepository(
             isReset = restoreProfileId == ProfileStateResolver.STOCK_PROFILE_ID,
             appliedDisplayProfileId = restoreProfileId,
             persistNormalState = true,
+            floors = floors,
         ).onSuccess {
             profileStorage.persistSelectedProfile(
                 restoreProfileId?.takeUnless { id ->
@@ -483,6 +738,9 @@ class PerformanceRepository(
             selectedValues = filteredValues,
             isReset = false,
             appliedDisplayProfileId = lastAppliedDisplayProfileId,
+            // A reboot loses every floor; re-pin what the persisted flags say is set so the device matches
+            // the chips the UI will show (GitHub #26's class, at boot).
+            floors = ambientFloors(afterReboot = true),
         )
     }
 
@@ -514,6 +772,7 @@ class PerformanceRepository(
             selectedValues = nextProfile.maxFrequencies,
             isReset = nextProfile.id == ProfileStateResolver.STOCK_PROFILE_ID,
             appliedDisplayProfileId = nextProfile.id,
+            floors = ambientFloors(), // an ambient profile apply: same rule as the in-app manual apply
         ).map {
             selectProfile(nextProfile.id.takeUnless { id -> id == ProfileStateResolver.STOCK_PROFILE_ID })
             nextProfile

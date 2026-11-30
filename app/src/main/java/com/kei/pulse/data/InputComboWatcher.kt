@@ -1,6 +1,6 @@
 package com.kei.pulse.data
 
-import android.util.Log
+import com.kei.pulse.model.ComboAgent
 import com.kei.pulse.root.RootSupport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -11,8 +11,12 @@ import kotlinx.coroutines.withContext
 /**
  * Drives the Quick Access bar's controller-combo trigger via a root-shell `getevent` reader (PServer).
  *
- * Two detection modes:
- *  - **STREAM (preferred)**: a persistent detached root `getevent` pipeline appends EV_KEY lines to a file;
+ * Three detection modes, best first:
+ *  - **AGENT (master plan 1.6)**: the same lossless capture pipeline feeds a root script that judges the chord
+ *    itself and writes only a count of presses to a world-readable report; PULSE reads it DIRECTLY every
+ *    [STREAM_POLL_MS] — no root call per poll (see [ComboAgent]). Falls back to STREAM when the report can't be read
+ *    from the app or the agent keeps dying.
+ *  - **STREAM**: a persistent detached root `getevent` pipeline appends EV_KEY lines to a file;
  *    the consumer polls it with ONE short lock-held read+truncate every [STREAM_POLL_MS]. Capture is LOSSLESS
  *    (no blind gap), so a chord can never be missed and the cross-poll held-set in
  *    [InputComboParser.advanceHeld] is correct. The lock is also held far less than the windowed mode
@@ -39,7 +43,42 @@ class InputComboWatcher(
      * near zero without ever disarming.
      */
     private val fastPoll: () -> Boolean = { true },
+    /** Monotonic ms for the action cooldown (injected for tests; wall-clock jumps must not re-open it). */
+    private val clock: () -> Long = android.os.SystemClock::elapsedRealtime,
+    /** The combo agent's device side (process-lifetime). Null (e.g. the Settings capture flow) = no agent tier. */
+    private val agent: ComboAgentIo? = null,
+    /** Poll cadences (injected for tests; the defaults are the shipped values). */
+    private val pollMs: Long = STREAM_POLL_MS,
+    private val idlePollMs: Long = STREAM_POLL_IDLE_MS,
+    private val agentRelaunchMs: Long = AGENT_RELAUNCH_MS,
+    /** Log sink, level 'd' / 'i' / 'w' (injected for JVM tests, where android.util.Log is not available). */
+    private val log: (level: Char, msg: String) -> Unit = { level, msg ->
+        when (level) {
+            'w' -> PulseLog.w(TAG, msg)
+            'i' -> PulseLog.i(TAG, msg)
+            else -> PulseLog.d(TAG, msg)
+        }
+    },
 ) {
+
+    /** Last gated fire, monotonic ms; null = never fired (see [InputComboParser.actionAllowed]). */
+    private var lastTriggerAt: Long? = null
+
+    /**
+     * BOTH detect loops fire through this gate: one chord episode = one toggle. The 2026-07-16 Megabonk
+     * incident was a double-toggle 857 ms apart (a release+re-press re-fire) whose second focus flip
+     * force-released Winlator's pointer capture — the pad died. The swallow is breadcrumbed so a "combo
+     * didn't open" report is distinguishable from a wedge in a pulled log.
+     */
+    private fun fireGated(onTrigger: () -> Unit) {
+        val now = clock()
+        if (InputComboParser.actionAllowed(lastTriggerAt, now)) {
+            lastTriggerAt = now
+            onTrigger()
+        } else {
+            log('d', "combo fire swallowed (action cooldown)")
+        }
+    }
 
     /** One ~1 s window of button events, or empty if root/getevent is unavailable. */
     private fun readWindow(): List<InputComboParser.KeyEvent> {
@@ -73,15 +112,89 @@ class InputComboWatcher(
      */
     suspend fun detect(combo: Set<String>, onTrigger: () -> Unit) = withContext(Dispatchers.IO) {
         if (combo.isEmpty()) return@withContext
+        val io = agent
+        if (io != null && io.disabledReason == null && ComboAgent.supports(combo)) {
+            try {
+                agentLoop(io, combo, onTrigger) // returns only if the agent can't serve this session
+            } finally {
+                runCatching { io.kill() }
+            }
+            log('w', "combo agent unavailable — using the root-polled capture stream")
+        }
         if (runScript != null && startStream()) {
             try {
                 streamLoop(combo, onTrigger) // returns only if the stream collapsed (producer kept dying)
             } finally {
                 stopStream()
             }
-            Log.w(TAG, "capture stream collapsed — falling back to windowed detection")
+            log('w', "capture stream collapsed — falling back to windowed detection")
         }
         windowedLoop(combo, onTrigger)
+    }
+
+    /**
+     * Run the combo agent until the session is cancelled, or return when it can't serve it: a report the app can
+     * never read disables the agent for the process ([ComboAgentIo.disable]); [AGENT_MAX_FAILURES] abnormal ends
+     * in a row end it for this session. A launch that stayed healthy for [AGENT_HEALTHY_MS] clears the count.
+     */
+    private suspend fun agentLoop(io: ComboAgentIo, combo: Set<String>, onTrigger: () -> Unit) {
+        var failures = 0
+        while (currentCoroutineContext().isActive) {
+            val generation = clock()
+            val health = ComboAgent.Health(generation, generation)
+            val launched = runCatching { io.launch(combo, generation) }.getOrDefault(false)
+            val why = if (launched) watchAgent(io, health, onTrigger) else "launch refused by the root channel"
+            if (io.disabledReason != null) return
+            runCatching { io.kill() }
+            val healthyMs = health.activeSinceMs?.let { clock() - it } ?: 0L
+            if (healthyMs >= AGENT_HEALTHY_MS) failures = 0
+            if (++failures >= AGENT_MAX_FAILURES) {
+                log('w', "combo agent ended $failures times in a row (last: $why)")
+                return
+            }
+            log('w', "combo agent ended: $why — relaunching ($failures/$AGENT_MAX_FAILURES)")
+            delay(agentRelaunchMs)
+        }
+    }
+
+    /**
+     * Poll one agent launch's report (a plain file read) until its verdict is final; returns why it ended. Fires go
+     * through the same [fireGated] cooldown as the other modes.
+     */
+    private suspend fun watchAgent(io: ComboAgentIo, health: ComboAgent.Health, onTrigger: () -> Unit): String {
+        var everRead = false
+        var readError: String? = null
+        while (true) {
+            delay(if (fastPoll()) pollMs else idlePollMs)
+            val text = try {
+                io.readReport().also {
+                    everRead = true
+                    readError = null
+                }
+            } catch (e: Exception) { // noqa: BLE001 — FileNotFound/EACCES/SecurityException all mean "can't read it"
+                readError = e.javaClass.simpleName
+                null
+            }
+            val before = health.verdict
+            val verdict = health.observe(ComboAgent.parseReport(text), clock())
+            if (verdict == ComboAgent.Verdict.ACTIVE && before == ComboAgent.Verdict.STARTING) {
+                log('i', "combo agent ACTIVE: the poll reads its report directly (no root call per poll)")
+            }
+            if (health.newFires > 0) fireGated(onTrigger)
+            when (verdict) {
+                ComboAgent.Verdict.DEAD -> return "exited (${health.exitReason})"
+                ComboAgent.Verdict.STALE -> return "went quiet"
+                ComboAgent.Verdict.FAILED -> {
+                    if (!everRead) {
+                        val why = "report unreadable from the app" + (readError?.let { ": $it" } ?: "")
+                        io.disable(why)
+                        log('w', "combo agent disabled for this run: $why")
+                    }
+                    return "never reported" + (readError?.let { " (report $it)" } ?: "")
+                }
+                else -> Unit
+            }
+        }
     }
 
     /** Start the detached producer and verify it survived PServer's command returning. */
@@ -90,9 +203,9 @@ class InputComboWatcher(
         delay(STREAM_VERIFY_MS)
         val alive = InputComboParser.parseStreamRead(runCommand(READ_CMD)).alive
         if (alive) {
-            Log.i(TAG, "combo capture stream ACTIVE (producer survived; polling every ${STREAM_POLL_MS}ms)")
+            log('i', "combo capture stream ACTIVE (producer survived; polling every ${STREAM_POLL_MS}ms)")
         } else {
-            Log.w(TAG, "capture stream unavailable (start reply=$reply) — using windowed detection")
+            log('w', "capture stream unavailable (start reply=$reply) — using windowed detection")
             runCommand(KILL_CMD) // best-effort cleanup of any half-started producer
         }
         return alive
@@ -109,11 +222,11 @@ class InputComboWatcher(
         var held = emptySet<String>()
         var consecutiveDead = 0
         while (currentCoroutineContext().isActive) {
-            delay(if (fastPoll()) STREAM_POLL_MS else STREAM_POLL_IDLE_MS)
+            delay(if (fastPoll()) pollMs else idlePollMs)
             val chunk = InputComboParser.parseStreamRead(runCommand(READ_CMD))
             if (!chunk.alive) {
                 if (++consecutiveDead > STREAM_DEAD_FALLBACK) return // collapsed — caller falls back
-                Log.w(TAG, "producer dead — respawning ($consecutiveDead/$STREAM_DEAD_FALLBACK)")
+                log('w', "producer dead — respawning ($consecutiveDead/$STREAM_DEAD_FALLBACK)")
                 runScript?.invoke(PRODUCER_SCRIPT)
                 held = emptySet()
                 continue
@@ -121,13 +234,13 @@ class InputComboWatcher(
             consecutiveDead = 0
             val (next, fired) = InputComboParser.advanceHeld(held, chunk.events, combo)
             held = next
-            if (fired) onTrigger()
+            if (fired) fireGated(onTrigger)
         }
     }
 
     private fun stopStream() {
         runCommand(KILL_CMD)
-        Log.i(TAG, "combo capture stream stopped")
+        log('i', "combo capture stream stopped")
     }
 
     /**
@@ -145,10 +258,10 @@ class InputComboWatcher(
             if (!fastPoll()) {
                 // Windowed capture has no backing file — reading while the action is gated off would burn a
                 // full lock-held window for events that would be discarded anyway. Sleep instead.
-                delay(STREAM_POLL_IDLE_MS)
+                delay(idlePollMs)
                 continue
             }
-            if (InputComboParser.chordPressedInWindow(readWindow(), combo)) onTrigger()
+            if (InputComboParser.chordPressedInWindow(readWindow(), combo)) fireGated(onTrigger)
             delay(DETECT_GAP_MS) // release the shared PServer lock so fan/AutoTDP re-asserts get a turn
         }
     }
@@ -164,10 +277,16 @@ class InputComboWatcher(
 
         private const val EV_FILE = "/data/local/tmp/.pulse_qa_ev"
         private const val PID_FILE = "/data/local/tmp/.pulse_qa_ev.pid"
-        private const val STREAM_POLL_MS = 400L
-        private const val STREAM_POLL_IDLE_MS = 2000L // action-gated (home/Settings): capture is lossless, read lazily
+        internal const val STREAM_POLL_MS = 400L
+        internal const val STREAM_POLL_IDLE_MS = 2000L // action-gated (home/Settings): capture is lossless, read lazily
         private const val STREAM_VERIFY_MS = 1200L
         private const val STREAM_DEAD_FALLBACK = 3
+
+        /** Agent ends in a row before this session falls back to the root-polled stream. */
+        internal const val AGENT_MAX_FAILURES = 3
+        internal const val AGENT_RELAUNCH_MS = 1_000L
+        /** A launch that served this long resets the failure count (a rare death in a long session isn't a pattern). */
+        internal const val AGENT_HEALTHY_MS = 60_000L
 
         /**
          * The persistent producer. Critical shape constraints:

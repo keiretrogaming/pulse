@@ -3,6 +3,9 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- A 4-second wake lock at screen-off, only when PULSE was driving the fan: keeps the SoC up while the fan
+         is handed back and put to sleep (model/SleepFan). Never held otherwise. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
@@ -26,9 +29,21 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.HOME" />
         </intent>
+        <!-- TV-style apps expose only a leanback launcher; without this they would be invisible to the
+             "has a launcher entry" check and wrongly read as a neutral system surface. -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+        </intent>
+        <!-- The second panel's home activity on dual-screen devices (AYN Thor) — see ForegroundClassifier. -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.SECONDARY_HOME" />
+        </intent>
     </queries>
 
     <application
+        android:name=".PulseApp"
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -49,8 +64,9 @@
             android:name=".TileControlActivity"
             android:excludeFromRecents="true"
             android:exported="true"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:taskAffinity=""
             android:theme="@style/Theme.Pulse.TileDialog">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
@@ -60,7 +76,7 @@
         <service
             android:name=".tile.PerformanceTileService"
             android:exported="true"
-            android:icon="@drawable/ic_tile_underclock"
+            android:icon="@drawable/ic_tile_pulse"
             android:label="@string/tile_label"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
@@ -89,6 +105,18 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-enabled per-app performance profile switching when configured apps launch" />
         </service>
+
+        <!-- Lets "Share diagnostics" hand an app-private log to a share sheet without any storage
+             permission. Scoped to filesDir/logs only (see @xml/file_paths) — never root-scripts/DataStore. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.diagnostics"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <receiver
             android:name=".boot.BootCompletedReceiver"

@@ -41,6 +41,7 @@ class QuickAccessScopeTest {
             QuickAccessAction.SetFanMode(1),
             QuickAccessAction.SetRgbMode(RgbMode.BATTERY),
             QuickAccessAction.SetOverlayEnabled(true),
+            QuickAccessAction.SetOverlayScale(com.kei.pulse.model.OverlayPreset.FULL, 80),
             QuickAccessAction.SetBrightness(50),
             QuickAccessAction.SetVolume(50),
             QuickAccessAction.SetScope(true),

@@ -106,4 +106,19 @@ class FanCalibrationTest {
         )
         assertNotEquals(quietFan.recommendedCurve, rampyFan.recommendedCurve)
     }
+
+    @Test fun `the message gives the fan levels it learned and never an RPM`() {
+        assertEquals(
+            "Fan calibrated: 30 % at idle, 60 % for everyday play.",
+            FanCalibration.fromSweep(risingSweep()).message(),
+        )
+    }
+
+    @Test fun `a sensor that reads nothing is not called a calibration`() {
+        val silent = FanCalibration.fromSweep(listOf(FanCalibrationSample(20, 0), FanCalibrationSample(100, 0)))
+        val message = "The fan's sensor gave no reading, so PULSE set its standard curve."
+        assertEquals(message, silent.message())
+        assertEquals(FanCurve.DEFAULT, silent.recommendedCurve)
+        assertEquals(message, FanCalibration.fromSweep(emptyList()).message())
+    }
 }

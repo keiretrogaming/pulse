@@ -71,14 +71,18 @@ class GpuFreqDetector(
             "/sys/devices/platform/soc@0/3d00000.gpu/kgsl/kgsl-3d0",
         ).firstOrNull { readText("$it/max_pwrlevel") != null }
 
-    /**
-     * Maps a power-level index to a frequency in kHz. [freqsKHz] is ascending, while power
-     * levels are fastest-first, so level i corresponds to the (N-1-i)th ascending entry.
-     */
-    private fun freqForLevel(freqsKHz: List<Int>, level: Int): Int {
-        if (freqsKHz.isEmpty()) return 0
-        val idx = (freqsKHz.size - 1 - level).coerceIn(0, freqsKHz.lastIndex)
-        return freqsKHz[idx]
+    companion object {
+        /**
+         * Maps a power-level index to a frequency in kHz. [freqsKHz] is ascending, while power
+         * levels are fastest-first, so level i corresponds to the (N-1-i)th ascending entry.
+         * Shared with the watcher's Quick Access GPU-cap readout, which maps the `max_pwrlevel` the
+         * telemetry tick already read instead of reading it a second time (master plan 1.2).
+         */
+        fun freqForLevel(freqsKHz: List<Int>, level: Int): Int {
+            if (freqsKHz.isEmpty()) return 0
+            val idx = (freqsKHz.size - 1 - level).coerceIn(0, freqsKHz.lastIndex)
+            return freqsKHz[idx]
+        }
     }
 
     internal fun parseHzToKHz(raw: String?): List<Int> =

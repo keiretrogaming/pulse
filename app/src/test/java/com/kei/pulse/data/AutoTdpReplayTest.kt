@@ -15,8 +15,10 @@ import org.junit.Test
  */
 class AutoTdpReplayTest {
 
+    // Lines carry the `PulseAutoTdp` tag — the parser REQUIRES it (the durable whole-board log's other
+    // records, e.g. PulseSnap, also contain tgt=/act= tokens and must never parse as ticks).
     private val header =
-        "AUTOTDP-SESSION tgt=60 bias=EFFICIENT wattCap=1 " +
+        "D PulseAutoTdp: AUTOTDP-SESSION tgt=60 bias=EFFICIENT wattCap=1 " +
             "policies=2:3300000:6,7;1:2800000:2,3,4,5;0:2000000:0,1;-100:800000:0"
 
     @Test
@@ -34,8 +36,22 @@ class AutoTdpReplayTest {
     }
 
     @Test
+    fun parsesTheRailsAndTheWrittenClustersAndReplaysWithThem() {
+        val h = AutoTdpLogParser.parse(
+            "D PulseAutoTdp: AUTOTDP-SESSION tgt=60 bias=EFFICIENT wattCap=1 maxw=0 rails=RAISE_WRITTEN_ONLY " +
+                "policies=0:3532800:0,1,2,3,4,5;6:4320000:6,7;-100:1100000:",
+        ).header!!
+        assertEquals(setOf(com.kei.pulse.model.ControllerRail.RAISE_WRITTEN_ONLY), h.rails)
+        assertEquals(setOf(0), h.maxWriteIds)
+        // an older header carries neither: no rails (the 1.20 controller), maxw derived like the device
+        val old = AutoTdpLogParser.parse(header).header!!
+        assertTrue(old.rails.isEmpty())
+        assertNull(old.maxWriteIds)
+    }
+
+    @Test
     fun parsesAllTickInputsAndCaps() {
-        val line = "tgt=60 fps=58.4 jank=2 tail=24ms act=TRIM bn=CPU cpuB=41 cpuPk=88 primePk=72 io=0 " +
+        val line = "D PulseAutoTdp: tgt=60 fps=58.4 jank=2 tail=24ms act=TRIM bn=CPU cpuB=41 cpuPk=88 primePk=72 io=0 " +
             "gpuB=63 gpuL=30 capped=1 prk=0 stl=1 draw=12.34W cT=78 gT=74 " +
             "caps%[2:55,1:80,0:90,-100:45] curMHz[2:1689] gpu=389 lrn=100"
         val t = AutoTdpLogParser.parse(line).ticks.single()
@@ -56,7 +72,7 @@ class AutoTdpReplayTest {
 
     @Test
     fun foldsAbsentSignalSentinelsToNull() {
-        val line = "tgt=60 fps=- jank=0 tail=-ms act=HOLD cpuB=-1 cpuPk=-1 primePk=-1 gpuB=-1 " +
+        val line = "D PulseAutoTdp: tgt=60 fps=- jank=0 tail=-ms act=HOLD cpuB=-1 cpuPk=-1 primePk=-1 gpuB=-1 " +
             "draw=-W cT=50 gT=50 caps%[2:100]"
         val t = AutoTdpLogParser.parse(line).ticks.single()
         assertNull(t.fps)
@@ -69,9 +85,21 @@ class AutoTdpReplayTest {
     }
 
     @Test
+    fun parsesTheLateFrameCountAndToleratesItsAbsence() {
+        // B1: the tick line carries late=<n> (-1 = the sensor didn't know); older captures have no late= at all.
+        val withLate = "D PulseAutoTdp: tgt=60 fps=58.4 jank=0 late=6 tail=25ms act=HOLD cpuB=41 cpuPk=88 primePk=72 " +
+            "gpuB=63 draw=5.1W cT=50 gT=48 caps%[6:35,0:60,-100:55]"
+        assertEquals(6, AutoTdpLogParser.parse(withLate).ticks.single().late)
+        val unknown = withLate.replace("late=6", "late=-1")
+        assertNull(AutoTdpLogParser.parse(unknown).ticks.single().late)
+        val old = withLate.replace("late=6 ", "")
+        assertNull(AutoTdpLogParser.parse(old).ticks.single().late)
+    }
+
+    @Test
     fun toleratesOlderCaptureMissingPrimePk() {
         // A pre-replay capture has no primePk= field; it must parse with cpuPeak null and still replay.
-        val line = "tgt=60 fps=90.0 jank=0 tail=11ms act=HOLD cpuB=20 cpuPk=70 gpuB=50 draw=6.0W " +
+        val line = "D PulseAutoTdp: tgt=60 fps=90.0 jank=0 tail=11ms act=HOLD cpuB=20 cpuPk=70 gpuB=50 draw=6.0W " +
             "cT=50 gT=50 caps%[2:100,1:100,0:100,-100:100]"
         val t = AutoTdpLogParser.parse(line).ticks.single()
         assertNull("missing primePk ⇒ cpuPeak null", t.cpuPeak)
@@ -81,7 +109,7 @@ class AutoTdpReplayTest {
     @Test
     fun ignoresLogcatPrefixAndNoiseLines() {
         val capture = """
-            06-27 12:34:56.700  1234  5678 D PulseAutoTdp: $header
+            06-27 12:34:56.700  1234  5678 $header
             06-27 12:34:58.700  1234  5678 D PulseAutoTdp: tgt=60 fps=90.0 jank=0 tail=11ms act=HOLD cpuB=-1 cpuPk=-1 primePk=-1 gpuB=-1 draw=-W cT=50 gT=50 caps%[2:100,1:100,0:100,-100:100]
             06-27 12:34:59.000  1234  5678 D PulseAutoTdp: PERFLOCK-PROBE prime=policy2 cpus=[6, 7]
               /sys/module/msm_performance/parameters/cpu_min_freq = 0
@@ -97,7 +125,7 @@ class AutoTdpReplayTest {
         // Two steady fps=90 ticks over a 60 target. The recorded actions here are deliberately BOTH "HOLD"
         // (a stand-in for old/buggy behavior); the real controller warms up (HOLD) then TRIMs the second tick.
         // The replay must recompute HOLD→TRIM and flag the second tick as a divergence vs the recording.
-        val tick = "tgt=60 fps=90.0 jank=0 tail=11ms act=HOLD cpuB=-1 cpuPk=-1 primePk=-1 gpuB=-1 draw=-W " +
+        val tick = "D PulseAutoTdp: tgt=60 fps=90.0 jank=0 tail=11ms act=HOLD cpuB=-1 cpuPk=-1 primePk=-1 gpuB=-1 draw=-W " +
             "cT=50 gT=50 caps%[2:100,1:100,0:100,-100:100]"
         val result = AutoTdpReplay.replay("$header\n$tick\n$tick")
         assertEquals(listOf("HOLD", "TRIM"), result.replayedActions)
@@ -107,7 +135,7 @@ class AutoTdpReplayTest {
 
     @Test
     fun replayRequiresASessionHeader() {
-        val tick = "tgt=60 fps=90.0 jank=0 tail=11ms act=HOLD cpuB=-1 cpuPk=-1 primePk=-1 gpuB=-1 draw=-W " +
+        val tick = "D PulseAutoTdp: tgt=60 fps=90.0 jank=0 tail=11ms act=HOLD cpuB=-1 cpuPk=-1 primePk=-1 gpuB=-1 draw=-W " +
             "cT=50 gT=50 caps%[2:100]"
         val ex = runCatching { AutoTdpReplay.replay(tick) }.exceptionOrNull()
         assertTrue("missing header is a clear error", ex is IllegalArgumentException)

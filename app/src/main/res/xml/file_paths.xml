@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Scope for the diagnostics FileProvider. ONLY `filesDir/logs` is exposed, and only so the user can hand a
+    session/crash log to a share sheet. Deliberately narrow: `root-scripts/` (the world-readable no-root
+    execution path) and the DataStore live in the same filesDir and must never be shareable.
+-->
+<paths>
+    <files-path
+        name="pulse-logs"
+        path="logs/" />
+</paths>

@@ -88,13 +88,32 @@ class CpuPolicyDetector(
             .sorted()
     }
 
+    /**
+     * A cpufreq CPU list. The three supported kernels write a space-separated list (`0 1 2 3`), but the kernel's
+     * own list format also allows ranges and commas (`0-3`, `0-3,6`), which used to parse as NOTHING — the
+     * policy then had no CPUs (community PR #10, jbripley). Both forms are accepted; a malformed or absurd
+     * range contributes nothing rather than guessing.
+     */
     internal fun parseCpuIds(raw: String?): List<Int> {
         return raw.orEmpty()
-            .split(Regex("\\s+"))
-            .mapNotNull { it.toIntOrNull() }
+            .split(Regex("[\\s,]+"))
+            .filter { it.isNotBlank() }
+            .flatMap { token ->
+                val dash = token.indexOf('-')
+                if (dash > 0) {
+                    val from = token.substring(0, dash).toIntOrNull()
+                    val to = token.substring(dash + 1).toIntOrNull()
+                    if (from != null && to != null && from <= to && to - from < MAX_CPU_RANGE) (from..to).toList() else emptyList()
+                } else {
+                    listOfNotNull(token.toIntOrNull())
+                }
+            }
             .distinct()
             .sorted()
     }
+
+    /** No handheld has anywhere near this many CPUs; a wider "range" is corrupt input, not a cluster. */
+    private val MAX_CPU_RANGE = 256
 
     private fun readTimeInStateMax(path: String): Int? {
         return readText(path)

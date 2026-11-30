@@ -144,4 +144,51 @@ class QuickAccessPerAppTest {
         assertEquals(60, QuickAccessPerApp.effectiveFps(PerAppConfig(packageName = pkg, fpsTarget = null), globalFps = 60))
         assertEquals(60, QuickAccessPerApp.effectiveFps(null, globalFps = 60))
     }
+
+    // --- effectiveTier: an unbound game follows the global tier (GitHub #31) ---
+
+    @Test
+    fun `an unbound game shows the global tier it is actually running`() {
+        assertEquals(
+            com.kei.pulse.model.PowerTier.CUSTOM,
+            QuickAccessPerApp.effectiveTier(null, com.kei.pulse.model.PowerTier.CUSTOM.label),
+        )
+        assertEquals(
+            com.kei.pulse.model.PowerTier.BALANCED,
+            QuickAccessPerApp.effectiveTier(
+                PerAppConfig(packageName = "com.xiaoji.egggame"),
+                com.kei.pulse.model.PowerTier.BALANCED.label,
+            ),
+        )
+    }
+
+    @Test
+    fun `a game's own tier binding wins over the global tier`() {
+        val bound = PerAppConfig(
+            packageName = "game",
+            profileBinding = PerAppConfig.tierBinding(com.kei.pulse.model.PowerTier.POWER_SAVING),
+        )
+        assertEquals(
+            com.kei.pulse.model.PowerTier.POWER_SAVING,
+            QuickAccessPerApp.effectiveTier(bound, com.kei.pulse.model.PowerTier.CUSTOM.label),
+        )
+    }
+
+    @Test
+    fun `AutoTDP, Stock and saved-profile bindings have no tier`() {
+        val custom = com.kei.pulse.model.PowerTier.CUSTOM.label
+        for (binding in listOf(PerAppConfig.AUTO_BINDING, PerAppConfig.AUTO_OFF_BINDING, "user-profile-id")) {
+            assertEquals(
+                binding,
+                null,
+                QuickAccessPerApp.effectiveTier(PerAppConfig(packageName = "game", profileBinding = binding), custom),
+            )
+        }
+    }
+
+    @Test
+    fun `an unknown global tier label resolves to no tier rather than a guess`() {
+        assertEquals(null, QuickAccessPerApp.effectiveTier(null, "Not a tier"))
+        assertEquals(null, QuickAccessPerApp.effectiveTier(null, null))
+    }
 }

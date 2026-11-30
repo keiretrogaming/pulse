@@ -14,6 +14,7 @@ open class SocDetector {
         private val FRIENDLY_NAMES = mapOf(
             "CQ8725S" to "Dragonwing Q8", // AYN Odin 3
             "QCS8550" to "SD 8 Gen 2",    // Retroid Pocket 6 / AYN Thor
+            "SM8750P" to "SD 8 Elite",    // AYANEO Pocket FIT Elite
         )
 
         /** A display-friendly chip name for [raw], or [raw] itself (trimmed) when unmapped. */

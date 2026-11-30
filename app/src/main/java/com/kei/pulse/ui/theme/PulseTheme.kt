@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -67,32 +68,32 @@ private fun paletteFor(themeId: PulseThemeId): PulsePalette = when (themeId) {
         surfaceHi2 = PulseSurfaceHi2, line = PulseLine,
         primary = Color(0xFF3DF0E0), primaryDeep = Color(0xFF08312F),
         secondary = Color(0xFF5BF0C8), tertiary = Color(0xFF57B6FF), tertiaryDeep = Color(0xFF0A2738),
-        ink = PulseInk, inkDim = PulseInkDim, inkFaint = PulseInkFaint, onAccent = PulseOnSignal,
+        ink = Color(0xFFE6F6F4), inkDim = Color(0xFF9DB3B9), inkFaint = Color(0xFF6F858C), onAccent = PulseOnSignal,
     )
-    // Crimson — deep blood-red family (no pink, no orange/yellow accents).
+    // Crimson 2.0 — Project Ronin's reds (#FF2E3A family) on warm blood-black, amber warnings.
     PulseThemeId.CRIMSON -> PulsePalette(
-        void = Color(0xFF0A0506), deep = Color(0xFF110608), surface = Color(0xFF16080A),
-        surfaceHi = Color(0xFF1F0C0F), surfaceHi2 = Color(0xFF2A1014), line = Color(0xFF3A161B),
-        primary = Color(0xFFC9201A), primaryDeep = Color(0xFF340809),
-        secondary = Color(0xFFE84334), tertiary = Color(0xFFFF7A52), tertiaryDeep = Color(0xFF36120B),
-        ink = Color(0xFFF4E2DF), inkDim = Color(0xFFB98C88), inkFaint = Color(0xFF7A5651), onAccent = Color(0xFFFFF0F0),
+        void = Color(0xFF0B0405), deep = Color(0xFF140708), surface = Color(0xFF1B090B),
+        surfaceHi = Color(0xFF291012), surfaceHi2 = Color(0xFF351719), line = Color(0xFF37191B),
+        primary = Color(0xFFFF2E3A), primaryDeep = Color(0xFF4A0D12),
+        secondary = Color(0xFFFF8A92), tertiary = Color(0xFFF2A93B), tertiaryDeep = Color(0xFF3A2507),
+        ink = Color(0xFFF5E7E8), inkDim = Color(0xFFB89EA0), inkFaint = Color(0xFF8C7174), onAccent = Color(0xFF1A0507),
     )
-    // Cyberpunk — OLED pure black, neon cyan -> violet -> magenta arc (coherent neon sweep).
+    // Cyberpunk 2.0 — magenta-led neon with a cyan second hue on violet-black.
     PulseThemeId.CYBERPUNK -> PulsePalette(
-        void = Color(0xFF000000), deep = Color(0xFF040406), surface = Color(0xFF08080C),
-        surfaceHi = Color(0xFF0E0E14), surfaceHi2 = Color(0xFF15151F), line = Color(0xFF21212E),
-        primary = Color(0xFF25E6FF), primaryDeep = Color(0xFF052730),
-        secondary = Color(0xFFFF2BD6), tertiary = Color(0xFF9D6BFF), tertiaryDeep = Color(0xFF1A0E33),
-        ink = Color(0xFFD6ECFF), inkDim = Color(0xFF7C90AE), inkFaint = Color(0xFF4A586E), onAccent = PulseOnSignal,
+        void = Color(0xFF050307), deep = Color(0xFF0B070E), surface = Color(0xFF100B14),
+        surfaceHi = Color(0xFF19111F), surfaceHi2 = Color(0xFF221828), line = Color(0xFF3A1460),
+        primary = Color(0xFFFF2BD6), primaryDeep = Color(0xFF3F0B3B),
+        secondary = Color(0xFF25E6FF), tertiary = Color(0xFFFFE600), tertiaryDeep = Color(0xFF332E00),
+        ink = Color(0xFFEEE7F5), inkDim = Color(0xFFA993C3), inkFaint = Color(0xFF7A6196), onAccent = Color(0xFF14020F),
     )
-    // Ronin — Sumi black, single crimson accent over cold katana-steel metallics.
+    // Ronin 2.0 — sumi black, one crimson accent over cold katana steel.
     PulseThemeId.RONIN -> PulsePalette(
-        void = Color(0xFF0D0D0C), deep = Color(0xFF111113), surface = Color(0xFF1A1A1E),
-        surfaceHi = Color(0xFF222227), surfaceHi2 = Color(0xFF2B2B31), line = Color(0xFF35353D),
-        primary = Color(0xFFC8102E), primaryDeep = Color(0xFF3A0810),
-        secondary = Color(0xFF8A95A5), tertiary = Color(0xFFAEB9C7), tertiaryDeep = Color(0xFF24282E),
-        ink = Color(0xFFF5F5F0), inkDim = Color(0xFF9AA0AB), inkFaint = Color(0xFF626875),
-        onAccent = Color(0xFFF5F5F0),
+        void = Color(0xFF08080A), deep = Color(0xFF0F0F11), surface = Color(0xFF141416),
+        surfaceHi = Color(0xFF1C1C20), surfaceHi2 = Color(0xFF26262B), line = Color(0xFF2F3036),
+        primary = Color(0xFFE11D36), primaryDeep = Color(0xFF3A0810),
+        secondary = Color(0xFFC9D0D7), tertiary = Color(0xFFF2A93B), tertiaryDeep = Color(0xFF3A2507),
+        ink = Color(0xFFECEEF0), inkDim = Color(0xFF9FA9B7), inkFaint = Color(0xFF6E7887),
+        onAccent = Color(0xFFFAFAF5),
     )
     // Ad Astra — indigo-violet "deep void" (not dead OLED black), icy starlight primary, a
     // periwinkle-nebula secondary, and solar-flare amber for GPU/thermal "ignition" under load.
@@ -171,12 +172,21 @@ fun PulseTheme(
         }
     }
 
+    val style = remember(settings.themeId, settings.colorSource, settings.accentColor) {
+        pulseStyleFor(
+            settings.themeId,
+            customAccent = if (settings.colorSource == AppColorSource.CUSTOM_ACCENT) Color(settings.accentColor) else null,
+        )
+    }
     MaterialTheme(
         colorScheme = colorScheme,
-        typography = PulseTypography,
-        shapes = PulseShapes,
+        typography = remember(style) { pulseTypography(style) },
+        shapes = remember(style) { pulseShapes(style) },
     ) {
-        CompositionLocalProvider(LocalPulseThemeId provides settings.themeId) {
+        CompositionLocalProvider(
+            LocalPulseThemeId provides settings.themeId,
+            LocalPulseStyle provides style,
+        ) {
             content()
         }
     }

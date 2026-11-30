@@ -32,9 +32,34 @@ object WatcherActivation {
         settings: AppSettings,
         hasUsageAccess: Boolean,
     ): Boolean {
-        val needsForeground = perAppEnabled || hasPerAppConfigs ||
-            settings.autoTdpDefaultEnabled || settings.overlayEnabled || settings.quickAccessEnabled
+        val needsForeground = needsForeground(perAppEnabled, hasPerAppConfigs, settings)
         val foregroundFree = settings.rgbMode != RgbMode.OFF || settings.managedFanMode != null
         return foregroundFree || (needsForeground && hasUsageAccess)
     }
+
+    /** Is any feature on that needs to know the app in front (and so needs Usage Access)? */
+    fun needsForeground(perAppEnabled: Boolean, hasPerAppConfigs: Boolean, settings: AppSettings): Boolean =
+        perAppEnabled || hasPerAppConfigs ||
+            settings.autoTdpDefaultEnabled || settings.overlayEnabled || settings.quickAccessEnabled
+
+    /**
+     * Show the "PULSE needs Usage Access" banner? Only when something that needs it is ON and the permission
+     * is missing — those features then silently did nothing (the toggles showed on, the watcher never ran
+     * for them), and a declined first prompt or a later revoke left no trace in the UI (2026-11-14 audit).
+     */
+    fun usageAccessMissing(
+        perAppEnabled: Boolean,
+        hasPerAppConfigs: Boolean,
+        settings: AppSettings,
+        hasUsageAccess: Boolean,
+    ): Boolean = !hasUsageAccess && needsForeground(perAppEnabled, hasPerAppConfigs, settings)
+
+    /**
+     * Show the "PULSE needs Display over other apps" banner? When the overlay or the Quick Access bar is ON and the
+     * permission is missing, both silently draw nothing — and Android's prompt only fires when the toggle is
+     * switched on, so a revoke, a restored backup (allowBackup=true carries the toggles to a new device, never
+     * the grant) or a reinstall left no trace in the UI (2026-11-15, Portal settings restore).
+     */
+    fun overlayPermissionMissing(settings: AppSettings, canDrawOverlays: Boolean): Boolean =
+        !canDrawOverlays && (settings.overlayEnabled || settings.quickAccessEnabled)
 }

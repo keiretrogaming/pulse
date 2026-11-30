@@ -1,0 +1,29 @@
+<!-- PULSE in one colour for the Quick Settings tile and the notification icons: the launcher icon's Silicon Heart (chip
+     outline broken where the pulse crosses it), with fewer, thicker strokes so it still reads at 24 dp and below. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48"
+    android:tint="?attr/colorControlNormal">
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="2.6"
+        android:strokeLineCap="round"
+        android:pathData="M15.4,4.6 L15.4,7.4 M32.6,4.6 L32.6,7.4 M15.4,40.6 L15.4,43.4 M32.6,40.6 L32.6,43.4 M4.6,17 L7.4,17 M4.6,34 L7.4,34 M40.6,17 L43.4,17 M40.6,34 L43.4,34"/>
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="2.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M9.8,31 L9.8,33.2 A5,5 0 0 0 14.8,38.2 L22.6,38.2 M30.6,38.2 L33.2,38.2 A5,5 0 0 0 38.2,33.2 L38.2,31 M38.2,23.4 L38.2,14.8 A5,5 0 0 0 33.2,9.8 L25.4,9.8 M17.4,9.8 L14.8,9.8 A5,5 0 0 0 9.8,14.8 L9.8,23.4"/>
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M2.4,27.2 L16.4,27.2 L21.4,5 L26.6,43 L31.6,27.2 L45.6,27.2"/>
+</vector>

@@ -26,9 +26,10 @@ sealed interface FanAction {
  * only restored anything when a Custom loop had been running, so turning the global Fan card OFF after
  * managing a vendor mode left that mode stuck forever. [FanArbiterTest] pins the full truth table.
  *
- * Read-cost contract: [decide] invokes [readLiveMode] (one root `settings get`) ONLY when the decision needs
- * the live mode — never for AutoTDP-owned, Custom-loop, or latched-release ticks. The fan reconcile shares
- * the process-wide PServer lock with the AutoTDP cap re-asserts, so needless reads are a regression class.
+ * Read-cost contract: [decide] invokes [readLiveMode] ONLY when the decision needs the live mode — a managed
+ * vendor mode (with or without AutoTDP) or the release edge — never for Custom-loop, unmanaged-AutoTDP, or
+ * latched-release ticks. The read is in-app once [DirectReadGate] trusts it (else one root `settings get`, which
+ * shares the PServer lock with the AutoTDP cap re-asserts — so needless reads stay a regression class).
  */
 object FanArbiter {
 
@@ -52,14 +53,18 @@ object FanArbiter {
         releaseMode: Int,
         readLiveMode: () -> Int?,
     ): FanAction {
-        // AutoTDP owns the fan: cascade the user's Custom loop if chosen + supported, else stand down
-        // (startAutoTdp already forced vendor Smart for non-Custom).
+        // AutoTDP: cascade the user's Custom loop if chosen + supported. A vendor pick (Silent/Smart/Sport) applies
+        // too — the controller never reads the fan mode, only temperature and power — so the fan always does what
+        // the Fan card / Quick Access says (2026-11-26: returning None here stopped a running Custom loop and left
+        // the fan in manual passthrough with nothing driving it). The global pick wins over a per-app fan during
+        // AutoTDP, as before. Custom without the PWM node, or an unmanaged fan, keeps the Smart startAutoTdp set.
         if (autoTdpActive) {
-            return if (managedFanMode == FanController.CUSTOM && customFanSupported) {
-                FanAction.RunCustomLoop
-            } else {
-                FanAction.None
+            if (managedFanMode == FanController.CUSTOM) {
+                return if (customFanSupported) FanAction.RunCustomLoop else FanAction.None
             }
+            val pick = managedFanMode ?: return FanAction.None
+            val live = readLiveMode() ?: return FanAction.None
+            return if (live != pick) FanAction.SetVendorMode(pick) else FanAction.None
         }
         // The fan PULSE wants: a foreground app's per-app fan takes priority, else the global Fan-card mode.
         val desired = boundFanMode ?: managedFanMode

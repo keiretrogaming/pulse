@@ -29,6 +29,15 @@ object CustomFanGate {
     /** Sustained cool+at-floor ticks before releasing manual passthrough back to vendor Smart (~one poll each). */
     const val RELEASE_TICKS = 5
 
+    /**
+     * How far above the floor a cool chip's wanted duty must climb before a RELEASED fan re-engages Custom.
+     * Without it the gate flapped engage↔release every ~7–9 s on a cool home screen, as the PI's wish
+     * wobbled 20↔21 % around the 20 % floor (field log 193023: 5 transitions in 21 s — each one a fan_mode
+     * write and an audible bounce). Release keeps its own hysteresis ([RELEASE_TICKS]); this is engage's.
+     * Warmth (≥ [ENGAGE_TEMP_C]) still engages instantly, margin or not.
+     */
+    const val ENGAGE_MARGIN_PERCENT = 3
+
     fun next(
         prev: CustomFanState,
         tempC: Int,
@@ -36,7 +45,12 @@ object CustomFanGate {
         floorPercent: Int,
         engageTempC: Int = ENGAGE_TEMP_C,
     ): CustomFanState {
-        val idle = tempC < engageTempC && targetPercent <= floorPercent
+        val coolingWanted = if (prev.active) {
+            targetPercent > floorPercent
+        } else {
+            targetPercent > floorPercent + ENGAGE_MARGIN_PERCENT
+        }
+        val idle = tempC < engageTempC && !coolingWanted
         return if (!idle) {
             CustomFanState(active = true, idleTicks = 0) // warm or active cooling wanted → drive Custom
         } else {

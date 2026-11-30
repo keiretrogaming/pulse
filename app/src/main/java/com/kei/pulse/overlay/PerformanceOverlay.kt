@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import androidx.core.content.getSystemService
 import com.kei.pulse.model.AppSettings
@@ -33,6 +34,10 @@ class PerformanceOverlay(private val context: Context) {
     @Volatile
     var isShowing = false
         private set
+
+    // Rate-limits the attach-failure breadcrumb: show() is retried every poll tick while the OSD should be
+    // visible, so an unlogged-edge guard is what keeps a persistent failure from flooding the log.
+    private var attachFailureLogged = false
 
     private var themeSettings: AppSettings = AppSettings()
     private var onMoved: ((x: Int, y: Int) -> Unit)? = null
@@ -70,6 +75,7 @@ class PerformanceOverlay(private val context: Context) {
             if (!hasPermission(context)) return@post
             val wm = windowManager ?: return@post
             val newHost = OverlayViewHost(context)
+            newHost.composeView.visibility = visibilityNow()
             val lp = newParams(config)
             newHost.setContent {
                 PulseTheme(settings = themeSettings) {
@@ -82,10 +88,26 @@ class PerformanceOverlay(private val context: Context) {
                     )
                 }
             }
-            val added = runCatching { wm.addView(newHost.composeView, lp) }.isSuccess
-            if (!added) {
+            // A failed attach used to be COMPLETELY silent while the watcher's `PulseOsd show` breadcrumb —
+            // logged off the DECISION, upstream of here — still said the OSD was shown. A log that asserts a
+            // false success is worse than one that says nothing, so the failure is now recorded at the only
+            // place that knows it happened.
+            val attach = runCatching { wm.addView(newHost.composeView, lp) }
+            if (attach.isFailure) {
                 newHost.onDestroyed()
+                if (!attachFailureLogged) {
+                    attachFailureLogged = true
+                    com.kei.pulse.data.PulseLog.e(
+                        TAG,
+                        "OSD attach FAILED — the overlay was decided-visible but never drew",
+                        attach.exceptionOrNull(),
+                    )
+                }
                 return@post
+            }
+            attachFailureLogged = false
+            newHost.composeView.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                if (v.width > 0 && v.height > 0) drawnSize[configFlow.value.preset] = v.width to v.height
             }
             newHost.onResumed()
             host = newHost
@@ -93,6 +115,54 @@ class PerformanceOverlay(private val context: Context) {
             isShowing = true
         }
     }
+
+    // The overlay's last drawn size per layout (px), so the switch banner can keep clear of it even in the moment
+    // it is shown again, before it has been measured (a game starting shows both at once).
+    private val drawnSize = java.util.concurrent.ConcurrentHashMap<OverlayPreset, Pair<Int, Int>>()
+
+    /** The screen width in px the overlay lays out against. */
+    fun screenWidthPx(): Int =
+        windowManager?.maximumWindowMetrics?.bounds?.width() ?: context.resources.displayMetrics.widthPixels
+
+    /**
+     * Where the on-screen display is, or is about to be, for [settings] (px): its last drawn size, or an estimate
+     * before it has ever drawn in this process. Null when the overlay is off. Used to keep the switch banner off it.
+     */
+    fun plannedBoxPx(settings: AppSettings): com.kei.pulse.model.BannerPlacement.Box? {
+        if (!settings.overlayEnabled || !hasPermission(context)) return null
+        val preset = settings.overlayPreset
+        val density = context.resources.displayMetrics.density
+        val scale = com.kei.pulse.model.OverlayScale.of(settings, preset) / 100f
+        val (w, h) = drawnSize[preset] ?: when (preset) {
+            OverlayPreset.COMPACT -> 0 to (ESTIMATE_COMPACT_DP * density).toInt()
+            OverlayPreset.DETAILED -> (ESTIMATE_DETAILED_W_DP * scale * density).toInt() to (ESTIMATE_DETAILED_H_DP * scale * density).toInt()
+            OverlayPreset.FULL -> (ESTIMATE_FULL_W_DP * scale * density).toInt() to (ESTIMATE_FULL_H_DP * scale * density).toInt()
+        }
+        val screenW = screenWidthPx()
+        if (preset == OverlayPreset.COMPACT) return com.kei.pulse.model.BannerPlacement.Box(0, 0, screenW, h)
+        val x = settings.overlayPosX.coerceIn(0, (screenW - 1).coerceAtLeast(0))
+        val y = settings.overlayPosY.coerceAtLeast(0)
+        // The panel's VISIBLE card: its window has a 6 dp margin (scaled with the layout size) around the card, and
+        // the banner lines up with what the user sees (a banner level with the window's top sat 6 dp too high).
+        val inset = (PANEL_MARGIN_DP * scale * density).toInt()
+        return com.kei.pulse.model.BannerPlacement.Box(x + inset, y + inset, x + w - inset, y + h - inset)
+    }
+
+    // Out of sight for the moment (see [setCovered]). Main thread only.
+    private var covered = false
+
+    /**
+     * Out of sight while PULSE's tile panel is open over the game: its numbers are the panel's own then, and it sat on
+     * the panel's corner. The window itself stays, so nothing it averages starts over and it comes back as it was.
+     */
+    fun setCovered(covered: Boolean) {
+        main.post {
+            this.covered = covered
+            host?.composeView?.visibility = visibilityNow()
+        }
+    }
+
+    private fun visibilityNow(): Int = if (covered) View.INVISIBLE else View.VISIBLE
 
     fun hide() {
         main.post {
@@ -210,6 +280,18 @@ class PerformanceOverlay(private val context: Context) {
         }
 
     companion object {
+        private const val TAG = "PulseOverlay"
+
         fun hasPermission(context: Context): Boolean = Settings.canDrawOverlays(context)
+
+        // Size estimates (dp, at 100 %) for [plannedBoxPx] before a layout has drawn; measured from the renders.
+        // The margin FloatingPanel draws around the Detailed / Full card (OverlayContent), at 100 %.
+        private const val PANEL_MARGIN_DP = 6
+
+        private const val ESTIMATE_COMPACT_DP = 48
+        private const val ESTIMATE_DETAILED_W_DP = 270
+        private const val ESTIMATE_DETAILED_H_DP = 230
+        private const val ESTIMATE_FULL_W_DP = 300
+        private const val ESTIMATE_FULL_H_DP = 370
     }
 }

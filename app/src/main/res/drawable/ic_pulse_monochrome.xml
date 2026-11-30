@@ -1,8 +1,16 @@
+<!-- PULSE 2.0 themed icon (Android 13+), Silicon Heart v4 in one colour: the pins, the chip outline (broken where the
+     pulse crosses it, so the pulse reads in front), the pulse and its peak. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#00000000" android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="5" android:strokeLineCap="round" android:strokeLineJoin="round"
-        android:pathData="M22,57.5 L37,57.5 L42,51.4 L46,62 L51,30 L56,82 L61,53 L66,57.5 L86,57.5"/>
-    <path android:fillColor="#FFFFFFFF" android:pathData="M51,25.5 a4.5,4.5 0 1,1 0,9 a4.5,4.5 0 1,1 0,-9 z"/>
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M40.3,26 h1.4 a0.8,0.8 0 0 1 0.8,0.8 v5.4 a0.8,0.8 0 0 1 -0.8,0.8 h-1.4 a0.8,0.8 0 0 1 -0.8,-0.8 v-5.4 a0.8,0.8 0 0 1 0.8,-0.8 z M45.3,26 h1.4 a0.8,0.8 0 0 1 0.8,0.8 v5.4 a0.8,0.8 0 0 1 -0.8,0.8 h-1.4 a0.8,0.8 0 0 1 -0.8,-0.8 v-5.4 a0.8,0.8 0 0 1 0.8,-0.8 z M61.3,26 h1.4 a0.8,0.8 0 0 1 0.8,0.8 v5.4 a0.8,0.8 0 0 1 -0.8,0.8 h-1.4 a0.8,0.8 0 0 1 -0.8,-0.8 v-5.4 a0.8,0.8 0 0 1 0.8,-0.8 z M66.3,26 h1.4 a0.8,0.8 0 0 1 0.8,0.8 v5.4 a0.8,0.8 0 0 1 -0.8,0.8 h-1.4 a0.8,0.8 0 0 1 -0.8,-0.8 v-5.4 a0.8,0.8 0 0 1 0.8,-0.8 z M40.3,75 h1.4 a0.8,0.8 0 0 1 0.8,0.8 v5.4 a0.8,0.8 0 0 1 -0.8,0.8 h-1.4 a0.8,0.8 0 0 1 -0.8,-0.8 v-5.4 a0.8,0.8 0 0 1 0.8,-0.8 z M45.3,75 h1.4 a0.8,0.8 0 0 1 0.8,0.8 v5.4 a0.8,0.8 0 0 1 -0.8,0.8 h-1.4 a0.8,0.8 0 0 1 -0.8,-0.8 v-5.4 a0.8,0.8 0 0 1 0.8,-0.8 z M61.3,75 h1.4 a0.8,0.8 0 0 1 0.8,0.8 v5.4 a0.8,0.8 0 0 1 -0.8,0.8 h-1.4 a0.8,0.8 0 0 1 -0.8,-0.8 v-5.4 a0.8,0.8 0 0 1 0.8,-0.8 z M66.3,75 h1.4 a0.8,0.8 0 0 1 0.8,0.8 v5.4 a0.8,0.8 0 0 1 -0.8,0.8 h-1.4 a0.8,0.8 0 0 1 -0.8,-0.8 v-5.4 a0.8,0.8 0 0 1 0.8,-0.8 z M26.8,39.5 h5.4 a0.8,0.8 0 0 1 0.8,0.8 v1.4 a0.8,0.8 0 0 1 -0.8,0.8 h-5.4 a0.8,0.8 0 0 1 -0.8,-0.8 v-1.4 a0.8,0.8 0 0 1 0.8,-0.8 z M26.8,44.5 h5.4 a0.8,0.8 0 0 1 0.8,0.8 v1.4 a0.8,0.8 0 0 1 -0.8,0.8 h-5.4 a0.8,0.8 0 0 1 -0.8,-0.8 v-1.4 a0.8,0.8 0 0 1 0.8,-0.8 z M26.8,60.5 h5.4 a0.8,0.8 0 0 1 0.8,0.8 v1.4 a0.8,0.8 0 0 1 -0.8,0.8 h-5.4 a0.8,0.8 0 0 1 -0.8,-0.8 v-1.4 a0.8,0.8 0 0 1 0.8,-0.8 z M26.8,65.5 h5.4 a0.8,0.8 0 0 1 0.8,0.8 v1.4 a0.8,0.8 0 0 1 -0.8,0.8 h-5.4 a0.8,0.8 0 0 1 -0.8,-0.8 v-1.4 a0.8,0.8 0 0 1 0.8,-0.8 z M75.8,39.5 h5.4 a0.8,0.8 0 0 1 0.8,0.8 v1.4 a0.8,0.8 0 0 1 -0.8,0.8 h-5.4 a0.8,0.8 0 0 1 -0.8,-0.8 v-1.4 a0.8,0.8 0 0 1 0.8,-0.8 z M75.8,44.5 h5.4 a0.8,0.8 0 0 1 0.8,0.8 v1.4 a0.8,0.8 0 0 1 -0.8,0.8 h-5.4 a0.8,0.8 0 0 1 -0.8,-0.8 v-1.4 a0.8,0.8 0 0 1 0.8,-0.8 z M75.8,60.5 h5.4 a0.8,0.8 0 0 1 0.8,0.8 v1.4 a0.8,0.8 0 0 1 -0.8,0.8 h-5.4 a0.8,0.8 0 0 1 -0.8,-0.8 v-1.4 a0.8,0.8 0 0 1 0.8,-0.8 z M75.8,65.5 h5.4 a0.8,0.8 0 0 1 0.8,0.8 v1.4 a0.8,0.8 0 0 1 -0.8,0.8 h-5.4 a0.8,0.8 0 0 1 -0.8,-0.8 v-1.4 a0.8,0.8 0 0 1 0.8,-0.8 z"/>
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFFFF" android:strokeWidth="2.6"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M32,61.5 L32,69 A7,7 0 0 0 39,76 L52,76 M60.6,76 L69,76 A7,7 0 0 0 76,69 L76,61.5 M76,54.5 L76,39 A7,7 0 0 0 69,32 L56,32 M47.5,32 L39,32 A7,7 0 0 0 32,39 L32,54.5"/>
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFFFF" android:strokeWidth="4.2"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M20,58 L40,58 L44,52 L48,62 L52,22 L56,84 L60,55 L64,58 L88,58"/>
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M49.4,22 a2.6,2.6 0 1,0 5.2,0 a2.6,2.6 0 1,0 -5.2,0 z"/>
 </vector>

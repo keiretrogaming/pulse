@@ -7,57 +7,84 @@ import org.junit.Test
 
 class PerAppConfigTest {
 
+    private val panel120 = listOf(60, 120) // the real mode list of all three devices' main panels
+
     @Test
-    fun `Odin SoC honors the Game Mode cap and gets its target list`() {
-        assertTrue(PerAppConfig.isGameModeCapSoc("CQ8725S"))
-        // 90 + 40 omitted: the Odin panel is 60/120 only, so Android floors a 90 cap to 60 and a 40 to 30 —
-        // a "90" would silently be 60. Offer only the rates the panel can actually pace.
-        assertEquals(listOf(30, 60, 120), PerAppConfig.fpsTargetsFor("CQ8725S"))
+    fun `the target grid is derived from the panel — a 120 Hz panel paces 30-40-60-120`() {
+        assertEquals(listOf(30, 40, 60, 120), PerAppConfig.fpsTargetsFor("CQ8725S", panel120))
+        // …and it does NOT depend on the Android version. THE RP6 FIX: the same panel yields the same grid,
+        // because a cap is vsync division (panelMax ÷ n) and both firmwares expose a per-app cap — only the
+        // syntax differs. The old table gave the RP6 {60,90,120}, of which 90 was not even a panel mode.
+        assertEquals(listOf(30, 40, 60, 120), PerAppConfig.fpsTargetsFor("QCS8550", panel120))
     }
 
     @Test
-    fun `8 Gen 2 and unknown SoCs use the refresh-rate target list`() {
-        assertFalse(PerAppConfig.isGameModeCapSoc("QCS8550"))
-        assertEquals(listOf(60, 90, 120), PerAppConfig.fpsTargetsFor("QCS8550"))
-        assertEquals(listOf(60, 90, 120), PerAppConfig.fpsTargetsFor(null))
+    fun `unknown hardware offers only real panel modes — nothing enforces a cap there`() {
+        assertEquals(listOf(60, 120), PerAppConfig.fpsTargetsFor(null, panel120))
+        assertFalse("no cap mechanism ⇒ 40 is unenforceable", 40 in PerAppConfig.fpsTargetsFor(null, panel120))
+    }
+
+    @Test
+    fun `an unreadable panel falls back to the profile rows rather than an empty chip row`() {
+        assertEquals(listOf(30, 40, 60, 120), PerAppConfig.fpsTargetsFor("CQ8725S"))
+        assertTrue(PerAppConfig.fpsTargetsFor(null).isNotEmpty())
+    }
+
+    @Test
+    fun `the Thor is bounded by its TILE, supplied through the rate list — not by an SoC clamp`() {
+        // The old `DUAL_INTERNAL_FPS_TARGETS` 60-only clamp is gone: the Thor frame-caps correctly
+        // (30/40/60 measured pacing on hardware) and its refresh path did NOT work when the vendor tile sat
+        // above the target. The bound now arrives as the rate list itself, narrowed by
+        // RefreshRatePlan.effectiveRates — so the SAME call gives the Thor the full grid at tile 120 and a
+        // safe {30,60} at tile 60, with PULSE still never writing a global.
+        val tileAt120 = RefreshRatePlan.effectiveRates(panel120, dualInternal = true, tileCeilingHz = 120)
+        val tileAt60 = RefreshRatePlan.effectiveRates(panel120, dualInternal = true, tileCeilingHz = 60)
+        assertEquals(listOf(30, 40, 60, 120), PerAppConfig.fpsTargetsFor("QCS8550", tileAt120))
+        assertEquals(listOf(30, 60), PerAppConfig.fpsTargetsFor("QCS8550", tileAt60))
+        // With the tile at 60, a saved 120 or 90 snaps down to a rate that can actually pace there.
+        assertEquals(60, PerAppConfig.snapFpsTarget(120, PerAppConfig.fpsTargetsFor("QCS8550", tileAt60)))
+        assertEquals(60, PerAppConfig.snapFpsTarget(90, PerAppConfig.fpsTargetsFor("QCS8550", tileAt60)))
+        assertEquals(60, PerAppConfig.snapFpsTarget(0, PerAppConfig.fpsTargetsFor("QCS8550", tileAt60)))
+        // An unreadable tile keeps the historical safe ceiling rather than assuming the panel max.
+        val tileUnknown = RefreshRatePlan.effectiveRates(panel120, dualInternal = true, tileCeilingHz = null)
+        assertEquals(listOf(30, 60), PerAppConfig.fpsTargetsFor("QCS8550", tileUnknown))
     }
 
     @Test
     fun `SoC matching tolerates case and whitespace`() {
-        assertTrue(PerAppConfig.isGameModeCapSoc(" cq8725s "))
+        assertEquals(DeviceProfiles.ODIN3, DeviceProfiles.forSoc(" cq8725s "))
     }
 
     @Test
-    fun `useGameModeCap only for Odin targets that evenly divide the panel max refresh`() {
-        // The Game Mode cap only paces cleanly when the target divides 120; Android floors a non-divisor to
-        // the nearest divisor (90 → 60), so 90 takes neither path and isn't offered on the Odin at all.
-        assertTrue(PerAppConfig.useGameModeCap("CQ8725S", 30, 120))
-        assertTrue(PerAppConfig.useGameModeCap("CQ8725S", 60, 120))
-        assertTrue(PerAppConfig.useGameModeCap("CQ8725S", 120, 120))
-        assertFalse("90 floors to 60 on a 120 Hz panel — not a clean cap", PerAppConfig.useGameModeCap("CQ8725S", 90, 120))
-        // Thor/RP6 never use the Game Mode cap (firmware doesn't honor it) — they take the refresh path.
-        assertFalse(PerAppConfig.useGameModeCap("QCS8550", 60, 120))
-    }
-
-    @Test
-    fun `the Odin no longer offers the unachievable 90 target`() {
-        assertFalse("90 can't be paced on the Odin's 60/120 panel", 90 in PerAppConfig.fpsTargetsFor("CQ8725S"))
+    fun `no device ever offers 45 or 90 on a 120 Hz panel — they register in SF and do not pace`() {
+        for (soc in listOf("CQ8725S", "QCS8550", null)) {
+            val grid = PerAppConfig.fpsTargetsFor(soc, panel120)
+            assertFalse("45 on $soc", 45 in grid)
+            assertFalse("90 on $soc", 90 in grid)
+        }
     }
 
     @Test
     fun `snapFpsTarget maps stale or out-of-range values to a valid option`() {
-        // Legacy 50 → nearest valid (60) on the Odin list [30,60,120].
-        assertEquals(60, PerAppConfig.snapFpsTarget(50, PerAppConfig.FPS_TARGET_OPTIONS))
-        // Legacy 40/45 → nearest valid (30) on the Odin list.
-        assertEquals(30, PerAppConfig.snapFpsTarget(40, PerAppConfig.FPS_TARGET_OPTIONS))
-        // A saved 90 (no longer offered on the Odin's 60/120 panel) snaps to the nearest clean rate (60).
-        assertEquals(60, PerAppConfig.snapFpsTarget(90, PerAppConfig.FPS_TARGET_OPTIONS))
+        val grid = PerAppConfig.fpsTargetsFor("CQ8725S", panel120) // [30,40,60,120]
+        // Legacy 50 → equidistant from 40 and 60 now that 40 is a real rate; `minByOrNull` keeps the first,
+        // so the lower (safer, cooler) one wins. Before 40 entered the grid this snapped to 60.
+        assertEquals(40, PerAppConfig.snapFpsTarget(50, grid))
+        // 40 is now a REAL rate on a 120 Hz panel (measured 40.6 fps), so it passes through unchanged —
+        // the old "40 floors to 30" was a panel-60 artifact, not an Odin firmware limit.
+        assertEquals(40, PerAppConfig.snapFpsTarget(40, grid))
+        // A saved 90 (never offered — 120/90 = 1.33) snaps to a rate that actually paces. It is equidistant
+        // from 60 and 120; `minByOrNull` keeps the first, so the safer/lower one wins.
+        assertEquals(60, PerAppConfig.snapFpsTarget(90, grid))
+        // Likewise a legacy 45 can never survive as itself.
+        assertFalse(45 in grid)
+        assertTrue(PerAppConfig.snapFpsTarget(45, grid) in grid)
         // Legacy Max(0) → the highest concrete rate, not the lowest.
-        assertEquals(120, PerAppConfig.snapFpsTarget(0, PerAppConfig.FPS_TARGET_OPTIONS))
-        // An Odin value (40) carried onto an 8 Gen 2 → nearest valid panel rate (60).
-        assertEquals(60, PerAppConfig.snapFpsTarget(40, PerAppConfig.FPS_TARGET_OPTIONS_REFRESH))
+        assertEquals(120, PerAppConfig.snapFpsTarget(0, grid))
+        // A 120 Hz value carried onto a 60 Hz panel → nearest valid rate there.
+        assertEquals(60, PerAppConfig.snapFpsTarget(120, listOf(30, 60)))
         // A valid value passes through unchanged.
-        assertEquals(60, PerAppConfig.snapFpsTarget(60, PerAppConfig.FPS_TARGET_OPTIONS))
+        assertEquals(60, PerAppConfig.snapFpsTarget(60, grid))
     }
 
     @Test

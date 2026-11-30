@@ -204,4 +204,27 @@ class InputComboParserTest {
         assertEquals("L3 + R3", InputComboParser.displayName(setOf("BTN_THUMBL", "BTN_THUMBR")))
         assertEquals("None", InputComboParser.displayName(emptySet()))
     }
+
+    // ── action cooldown: one chord episode = one bar toggle (the 2026-07-16 double-toggle incident:
+    // two fires 857 ms apart force-released Winlator's pointer capture and left the pad dead) ──
+
+    @Test
+    fun `first fire is always allowed`() {
+        assertTrue(InputComboParser.actionAllowed(lastFireAtMs = null, nowMs = 0L))
+        // A monotonic clock near its origin must not suppress a real first fire (why null, not 0L).
+        assertTrue(InputComboParser.actionAllowed(lastFireAtMs = null, nowMs = 100L))
+    }
+
+    @Test
+    fun `re-fire inside the cooldown is swallowed`() {
+        // The incident's exact spacing: the second toggle landed 857 ms after the first.
+        assertFalse(InputComboParser.actionAllowed(lastFireAtMs = 10_000L, nowMs = 10_857L))
+        assertFalse(InputComboParser.actionAllowed(lastFireAtMs = 10_000L, nowMs = 10_000L + InputComboParser.ACTION_COOLDOWN_MS - 1))
+    }
+
+    @Test
+    fun `re-fire at or past the cooldown is allowed`() {
+        assertTrue(InputComboParser.actionAllowed(lastFireAtMs = 10_000L, nowMs = 10_000L + InputComboParser.ACTION_COOLDOWN_MS))
+        assertTrue(InputComboParser.actionAllowed(lastFireAtMs = 10_000L, nowMs = 20_000L))
+    }
 }
