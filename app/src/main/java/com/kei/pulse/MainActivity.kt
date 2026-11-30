@@ -1,10 +1,17 @@
 package com.kei.pulse
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
+import android.database.ContentObserver
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.view.Display
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -532,6 +539,53 @@ class MainActivity : ComponentActivity() {
             com.kei.pulse.data.PulseLog.e("PulseWatcher", "diagnostics share failed to launch", it)
             Toast.makeText(applicationContext, "Could not open the share sheet", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private var refreshRateObserver: ContentObserver? = null
+    private var displayListener: DisplayManager.DisplayListener? = null
+
+    override fun onStart() {
+        super.onStart()
+        val mainHandler = Handler(Looper.getMainLooper())
+        val obs = object : ContentObserver(mainHandler) {
+            override fun onChange(selfChange: Boolean) {
+                viewModel.refreshPanelOptions()
+                viewModel.refreshSystemControls()
+            }
+        }
+        runCatching {
+            contentResolver.registerContentObserver(
+                Settings.System.getUriFor("peak_refresh_rate"),
+                false,
+                obs,
+            )
+            refreshRateObserver = obs
+        }
+        val dm = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        if (dm != null) {
+            val listener = object : DisplayManager.DisplayListener {
+                override fun onDisplayAdded(displayId: Int) = Unit
+                override fun onDisplayRemoved(displayId: Int) = Unit
+                override fun onDisplayChanged(displayId: Int) {
+                    if (displayId == Display.DEFAULT_DISPLAY) {
+                        viewModel.refreshPanelOptions()
+                        viewModel.refreshSystemControls()
+                    }
+                }
+            }
+            dm.registerDisplayListener(listener, mainHandler)
+            displayListener = listener
+        }
+    }
+
+    override fun onStop() {
+        refreshRateObserver?.let { runCatching { contentResolver.unregisterContentObserver(it) } }
+        refreshRateObserver = null
+        displayListener?.let { listener ->
+            (getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)?.unregisterDisplayListener(listener)
+        }
+        displayListener = null
+        super.onStop()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

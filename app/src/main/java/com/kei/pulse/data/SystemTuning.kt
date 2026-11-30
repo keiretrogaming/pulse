@@ -287,10 +287,10 @@ class RefreshRateController(context: Context? = null) {
         RefreshRatePlan.migrationCommand(dualInternalDisplay)?.let { RootSupport.runRootCommand(it) }
     }
 
-    /** Current peak rate: dual-internal reads the LIVE main-panel mode (no shell at all); else the setting. */
+    /** Current peak rate: dual-internal reads the vendor tile ceiling (so idle 60 Hz menu doesn't mask 120 Hz); else the setting. */
     fun readPeak(): Int? =
         if (dualInternalDisplay) {
-            mainMode()?.refreshRate?.roundToInt()
+            readTileCeilingHz(allowRootRead = true)
         } else {
             RootSupport.runRootCommand("settings get system peak_refresh_rate")?.trim()?.toFloatOrNull()?.toInt()
         }
