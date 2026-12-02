@@ -23,7 +23,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,6 +39,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -159,7 +160,7 @@ private fun FanPageHeader(
                 .clickable(onClick = onClose),
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("Fan", style = numStyle(24.sp, s.ink).copy(fontFamily = s.title, fontWeight = FontWeight.Bold))
+            Text("Fan", style = numStyle(24.sp, s.ink).copy(fontFamily = s.title, fontWeight = s.titleWeight), modifier = Modifier.fitLine(s))
             val sub = when {
                 mode == FanController.CUSTOM && editor?.smartEnabled == true -> "Custom · holding ${editor.targetTempC} °C"
                 mode == FanController.CUSTOM && editor != null -> "Custom · your curve"
@@ -168,7 +169,7 @@ private fun FanPageHeader(
             FitText(sub, metaStyle(13.sp))
         }
         Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(horizontal = 16.dp)) {
-            Text(liveTempC?.let { "$it °C" } ?: "— °C", style = numStyle(20.sp, s.ink))
+            Text(liveTempC?.let { "$it °C" } ?: "— °C", style = numStyle(20.sp, s.ink), modifier = Modifier.fitLine(s))
             Text("fan ${liveDutyPercent?.let { "$it %" } ?: "—"}", style = metaStyle(12.sp))
         }
         GhostButton("Done", onClose)
@@ -226,7 +227,7 @@ private fun ColumnScope.TargetTemp(editor: FanCurveEditorBindings) {
     LaunchedEffect(editor.targetTempC) { target = editor.targetTempC.toFloat() }
     SectionTitle("Target temperature")
     Text("${target.roundToInt()} °C", style = numStyle(40.sp, s.accentBright))
-    Slider(
+    PSlider(
         value = target,
         onValueChange = { target = it },
         onValueChangeFinished = { editor.onTargetTempChange(target.roundToInt()) },
@@ -279,7 +280,7 @@ private fun ColumnScope.FanSettings(editor: FanCurveEditorBindings, biasState: M
         // Cooler / Quieter: shifts the whole curve up (cooler, louder) or down (quieter, warmer).
         val bias = biasState.value
         ValueRow("Curve offset", if (bias == 0) "none" else if (bias > 0) "+$bias cooler" else "$bias quieter")
-        Slider(
+        PSlider(
             value = bias.toFloat(),
             onValueChange = { biasState.value = it.roundToInt() },
             onValueChangeFinished = { editor.onBiasChange(biasState.value) },
@@ -292,7 +293,7 @@ private fun ColumnScope.FanSettings(editor: FanCurveEditorBindings, biasState: M
         var step by remember { mutableFloatStateOf(editor.responseStep.toFloat()) }
         LaunchedEffect(editor.responseStep) { step = editor.responseStep.toFloat() }
         ValueRow("Response", "${step.roundToInt()} %/s")
-        Slider(
+        PSlider(
             value = step,
             onValueChange = { step = it },
             onValueChangeFinished = { editor.onResponseStepChange(step.roundToInt()) },
@@ -354,8 +355,9 @@ private fun FanCurveGraph(
     val s = LocalPulseStyle.current
     val curveColor = s.accent
     val markerColor = s.accent2
-    val kneeFill = s.cardBottom
-    val grid = s.track
+    // Eclipse's card lets the rings through: its plot gets a dark bed, a lit grid and solid knees (Crimson: the knees).
+    val kneeFill = if (s.eclipse || s.crimson) Color.Black else s.cardBottom
+    val grid = if (s.eclipse) Color.White.copy(alpha = 0.10f) else s.track
     val onCurveChange by rememberUpdatedState(onCurveChangeArg)
     val textMeasurer = rememberTextMeasurer()
     val tickStyle = metaStyle(9.5.sp)
@@ -434,6 +436,7 @@ private fun FanCurveGraph(
             return Offset(left + nx * w, top + ny * h)
         }
 
+        if (s.eclipse) drawRect(Color.Black.copy(alpha = 0.5f), Offset(left, top), Size(w, h))
         for (t in FanGraphGeometry.TEMP_MIN_C..FanGraphGeometry.TEMP_MAX_C step 20) {
             val x = pt(t, 0).x
             drawLine(grid, Offset(x, top), Offset(x, top + h), 1f)

@@ -25,14 +25,16 @@ val ChakraPetch = FontFamily(
 fun pulseTypography(s: PulseStyle): Typography {
     // Michroma is very wide: keep its tracking modest inside dense existing layouts.
     val labelTrack = if (s.label == Michroma) 0.12f else (s.labelTracking * 0.6f).coerceAtMost(0.16f)
+    // Eclipse: thin headings, like its screen titles.
+    val heading = if (s.eclipse) FontWeight.Light else FontWeight.SemiBold
     return Typography(
         displayLarge = TextStyle(fontFamily = s.display, fontWeight = s.displayWeight, fontSize = 40.sp, letterSpacing = 0.02.em),
         displayMedium = TextStyle(fontFamily = s.display, fontWeight = s.displayWeight, fontSize = 32.sp, letterSpacing = 0.02.em),
         displaySmall = TextStyle(fontFamily = s.display, fontWeight = s.displayWeight, fontSize = 28.sp, letterSpacing = 0.02.em),
-        headlineLarge = TextStyle(fontFamily = s.title, fontWeight = FontWeight.Bold, fontSize = 30.sp, letterSpacing = 0.01.em),
-        headlineMedium = TextStyle(fontFamily = s.title, fontWeight = FontWeight.SemiBold, fontSize = 26.sp, letterSpacing = 0.01.em),
-        headlineSmall = TextStyle(fontFamily = s.title, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, letterSpacing = 0.01.em),
-        titleLarge = TextStyle(fontFamily = s.title, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, letterSpacing = 0.01.em),
+        headlineLarge = TextStyle(fontFamily = s.title, fontWeight = s.titleWeight, fontSize = 30.sp, letterSpacing = 0.01.em),
+        headlineMedium = TextStyle(fontFamily = s.title, fontWeight = heading, fontSize = 26.sp, letterSpacing = 0.01.em),
+        headlineSmall = TextStyle(fontFamily = s.title, fontWeight = heading, fontSize = 22.sp, letterSpacing = 0.01.em),
+        titleLarge = TextStyle(fontFamily = s.title, fontWeight = heading, fontSize = 20.sp, letterSpacing = 0.01.em),
         titleMedium = TextStyle(fontFamily = s.body, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, letterSpacing = 0.em),
         titleSmall = TextStyle(fontFamily = s.body, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, letterSpacing = 0.em),
         bodyLarge = TextStyle(fontFamily = s.body, fontWeight = FontWeight.Normal, fontSize = 15.sp, letterSpacing = 0.em),

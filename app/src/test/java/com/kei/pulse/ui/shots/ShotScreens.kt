@@ -69,6 +69,18 @@ object ShotScreens {
             return (px / ODIN_DENSITY).dp
         }
 
+    /** The Quick Access panel width on a 1920 px wide screen at [dpi] (the Pocket FIT Elite: 374). */
+    fun panelWidthAt(dpi: Float): Dp {
+        val d = dpi / 160f
+        val px = QuickAccess.widthPx(
+            1920,
+            QuickAccessOverlay.PANEL_FRACTION,
+            (QuickAccessOverlay.PANEL_MIN_DP * d).toInt(),
+            (QuickAccessOverlay.PANEL_MAX_DP * d).toInt(),
+        )
+        return (px / d).dp
+    }
+
     /** The narrowest panel the overlay ever draws (its minimum width). */
     val minPanelWidth: Dp get() = QuickAccessOverlay.PANEL_MIN_DP.dp
 

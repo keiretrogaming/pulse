@@ -93,6 +93,8 @@ class DeviceShotTest {
     }
 
     @Test fun hoodAdAstra() = render("device_hood_adastra", PulseThemeId.ADASTRA)
+    @Test fun hoodEclipse() = render("device_hood_eclipse", PulseThemeId.ECLIPSE)
+    @Test fun sheetEclipse() = render("device_sheet_eclipse", PulseThemeId.ECLIPSE, sheet = true, section = 1)
     @Test fun hoodSignal() = render("device_hood_signal", PulseThemeId.SIGNAL)
     @Test fun hoodCrimson() = render("device_hood_crimson", PulseThemeId.CRIMSON)
     @Test fun hoodCyberpunk() = render("device_hood_cyberpunk", PulseThemeId.CYBERPUNK)

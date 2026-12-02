@@ -62,3 +62,19 @@ val SairaBody = FontFamily(
 
 /** Ad Astra wide-tracked labels. */
 val Michroma = FontFamily(Font(R.font.michroma, FontWeight.Normal))
+
+/** Eclipse numerals and titles: Saira, thin and a little wide. */
+val SairaThin = FontFamily(
+    variable(R.font.saira_variable, 200, 112f),
+    variable(R.font.saira_variable, 300, 112f),
+    variable(R.font.saira_variable, 400, 112f),
+    variable(R.font.saira_variable, 500, 112f),
+    variable(R.font.saira_variable, 600, 112f),
+)
+
+/** Crimson numerals and titles: Saira, upright. */
+val SairaEmber = FontFamily(
+    variable(R.font.saira_variable, 500, 92f),
+    variable(R.font.saira_variable, 600, 92f),
+    variable(R.font.saira_variable, 700, 92f),
+)

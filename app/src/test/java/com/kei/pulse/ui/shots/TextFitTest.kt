@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -12,6 +13,7 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
@@ -24,8 +26,11 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.kei.pulse.model.AppSettings
 import com.kei.pulse.model.OverlayElement
@@ -44,6 +49,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -108,6 +114,8 @@ class TextFitTest {
         val trace = onAllNodesWithTag("osd-fps-trace", useUnmergedTree = true).fetchSemanticsNodes()
         if (trace.isEmpty()) return listOf("no fps trace drawn")
         val traceLeft = trace.first().positionInRoot.x
+        val traceTop = trace.first().positionInRoot.y
+        val traceBottom = traceTop + trace.first().size.height
         val gap = with(density) { TRACE_GAP.toPx() }
         val stats = onAllNodes(
             hasAnyAncestor(hasTestTag("osd-fps-stats")) and SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult),
@@ -118,6 +126,8 @@ class TextFitTest {
             val results = mutableListOf<TextLayoutResult>()
             node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(results)
             val r = results.firstOrNull() ?: return@mapNotNull null
+            // A stat on its own line under the trace (Eclipse) can't run into it.
+            if (node.positionInRoot.y >= traceBottom || node.positionInRoot.y + node.size.height <= traceTop) return@mapNotNull null
             val right = node.positionInRoot.x + (0 until r.lineCount).maxOf { r.getLineRight(it) }
             if (right > traceLeft - gap) {
                 val dp = with(density) { (traceLeft - right).toDp() }
@@ -200,6 +210,134 @@ class TextFitTest {
         }
         step(1_000)
         assertTrue("the hint is still showing at the last row", rule.onAllNodesWithContentDescription("More below").fetchSemanticsNodes().isEmpty())
+    }
+
+    // Every page at Android's largest font size, in every theme.
+    @Test fun tuneLargestFontSignal() { RuntimeEnvironment.setFontScale(1.3f); tune(PulseThemeId.SIGNAL) }
+    @Test fun fanPageLargestFontSignal() { RuntimeEnvironment.setFontScale(1.3f); fanPage(PulseThemeId.SIGNAL) }
+    @Test fun settingsLargestFontSignal() { RuntimeEnvironment.setFontScale(1.3f); settings(PulseThemeId.SIGNAL) }
+    @Test fun gamesLargestFontSignal() { RuntimeEnvironment.setFontScale(1.3f); games(PulseThemeId.SIGNAL) }
+    @Test fun tuneLargestFontCrimson() { RuntimeEnvironment.setFontScale(1.3f); tune(PulseThemeId.CRIMSON) }
+    @Test fun fanPageLargestFontCrimson() { RuntimeEnvironment.setFontScale(1.3f); fanPage(PulseThemeId.CRIMSON) }
+    @Test fun settingsLargestFontCrimson() { RuntimeEnvironment.setFontScale(1.3f); settings(PulseThemeId.CRIMSON) }
+    @Test fun gamesLargestFontCrimson() { RuntimeEnvironment.setFontScale(1.3f); games(PulseThemeId.CRIMSON) }
+    @Test fun tuneLargestFontCyberpunk() { RuntimeEnvironment.setFontScale(1.3f); tune(PulseThemeId.CYBERPUNK) }
+    @Test fun fanPageLargestFontCyberpunk() { RuntimeEnvironment.setFontScale(1.3f); fanPage(PulseThemeId.CYBERPUNK) }
+    @Test fun settingsLargestFontCyberpunk() { RuntimeEnvironment.setFontScale(1.3f); settings(PulseThemeId.CYBERPUNK) }
+    @Test fun gamesLargestFontCyberpunk() { RuntimeEnvironment.setFontScale(1.3f); games(PulseThemeId.CYBERPUNK) }
+    @Test fun tuneLargestFontRonin() { RuntimeEnvironment.setFontScale(1.3f); tune(PulseThemeId.RONIN) }
+    @Test fun fanPageLargestFontRonin() { RuntimeEnvironment.setFontScale(1.3f); fanPage(PulseThemeId.RONIN) }
+    @Test fun settingsLargestFontRonin() { RuntimeEnvironment.setFontScale(1.3f); settings(PulseThemeId.RONIN) }
+    @Test fun gamesLargestFontRonin() { RuntimeEnvironment.setFontScale(1.3f); games(PulseThemeId.RONIN) }
+    @Test fun tuneLargestFontAdAstra() { RuntimeEnvironment.setFontScale(1.3f); tune(PulseThemeId.ADASTRA) }
+    @Test fun fanPageLargestFontAdAstra() { RuntimeEnvironment.setFontScale(1.3f); fanPage(PulseThemeId.ADASTRA) }
+    @Test fun settingsLargestFontAdAstra() { RuntimeEnvironment.setFontScale(1.3f); settings(PulseThemeId.ADASTRA) }
+    @Test fun gamesLargestFontAdAstra() { RuntimeEnvironment.setFontScale(1.3f); games(PulseThemeId.ADASTRA) }
+    @Test fun tuneLargestFontEclipse() { RuntimeEnvironment.setFontScale(1.3f); tune(PulseThemeId.ECLIPSE) }
+
+    /**
+     * 1.5: the largest text size the Odin 3 and Portal offer (Android 15; the Thor and Nova on Android 13 stop at 1.3). The
+     * side rail broke "Settings" into "Setting" / "s" there, and the link state at its foot was cut off by the screen's
+     * edge (Odin 3, 2026-12-02). Every theme: each rail label on one line, nothing cut, the foot inside the screen.
+     */
+    // Every page at 1.5, the largest text the Odin 3 and Portal offer, in every theme.
+    @Test fun tuneFont15Signal() { RuntimeEnvironment.setFontScale(1.5f); tune(PulseThemeId.SIGNAL) }
+    @Test fun fanPageFont15Signal() { RuntimeEnvironment.setFontScale(1.5f); fanPage(PulseThemeId.SIGNAL) }
+    @Test fun settingsFont15Signal() { RuntimeEnvironment.setFontScale(1.5f); settings(PulseThemeId.SIGNAL) }
+    @Test fun gamesFont15Signal() { RuntimeEnvironment.setFontScale(1.5f); games(PulseThemeId.SIGNAL) }
+    @Test fun tuneFont15Crimson() { RuntimeEnvironment.setFontScale(1.5f); tune(PulseThemeId.CRIMSON) }
+    @Test fun fanPageFont15Crimson() { RuntimeEnvironment.setFontScale(1.5f); fanPage(PulseThemeId.CRIMSON) }
+    @Test fun settingsFont15Crimson() { RuntimeEnvironment.setFontScale(1.5f); settings(PulseThemeId.CRIMSON) }
+    @Test fun gamesFont15Crimson() { RuntimeEnvironment.setFontScale(1.5f); games(PulseThemeId.CRIMSON) }
+    @Test fun tuneFont15Cyberpunk() { RuntimeEnvironment.setFontScale(1.5f); tune(PulseThemeId.CYBERPUNK) }
+    @Test fun fanPageFont15Cyberpunk() { RuntimeEnvironment.setFontScale(1.5f); fanPage(PulseThemeId.CYBERPUNK) }
+    @Test fun settingsFont15Cyberpunk() { RuntimeEnvironment.setFontScale(1.5f); settings(PulseThemeId.CYBERPUNK) }
+    @Test fun gamesFont15Cyberpunk() { RuntimeEnvironment.setFontScale(1.5f); games(PulseThemeId.CYBERPUNK) }
+    @Test fun tuneFont15Ronin() { RuntimeEnvironment.setFontScale(1.5f); tune(PulseThemeId.RONIN) }
+    @Test fun fanPageFont15Ronin() { RuntimeEnvironment.setFontScale(1.5f); fanPage(PulseThemeId.RONIN) }
+    @Test fun settingsFont15Ronin() { RuntimeEnvironment.setFontScale(1.5f); settings(PulseThemeId.RONIN) }
+    @Test fun gamesFont15Ronin() { RuntimeEnvironment.setFontScale(1.5f); games(PulseThemeId.RONIN) }
+    @Test fun tuneFont15AdAstra() { RuntimeEnvironment.setFontScale(1.5f); tune(PulseThemeId.ADASTRA) }
+    @Test fun fanPageFont15AdAstra() { RuntimeEnvironment.setFontScale(1.5f); fanPage(PulseThemeId.ADASTRA) }
+    @Test fun settingsFont15AdAstra() { RuntimeEnvironment.setFontScale(1.5f); settings(PulseThemeId.ADASTRA) }
+    @Test fun gamesFont15AdAstra() { RuntimeEnvironment.setFontScale(1.5f); games(PulseThemeId.ADASTRA) }
+    @Test fun tuneFont15Eclipse() { RuntimeEnvironment.setFontScale(1.5f); tune(PulseThemeId.ECLIPSE) }
+    @Test fun fanPageFont15Eclipse() { RuntimeEnvironment.setFontScale(1.5f); fanPage(PulseThemeId.ECLIPSE) }
+    @Test fun settingsFont15Eclipse() { RuntimeEnvironment.setFontScale(1.5f); settings(PulseThemeId.ECLIPSE) }
+    @Test fun gamesFont15Eclipse() { RuntimeEnvironment.setFontScale(1.5f); games(PulseThemeId.ECLIPSE) }
+
+    @Test fun railHoldsAtTheOdinsLargestFont() {
+        rule.mainClock.autoAdvance = false
+        var theme by mutableStateOf(PulseThemeId.entries.first())
+        rule.setContent {
+            val base = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(base.density, 1.5f)) {
+                key(theme) { ShotScreens.Tune(AppSettings(themeId = theme), true, PowerTier.BALANCED) }
+            }
+        }
+        val problems = mutableListOf<String>()
+        val screenHeight = rule.onRoot().fetchSemanticsNode().size.height
+        for (t in PulseThemeId.entries) {
+            switchTo(1_500) { theme = t }
+            for (label in listOf("Tune", "Games", "Settings", "Device", "LINKED")) {
+                val node = rule.onAllNodesWithText(label, useUnmergedTree = true).fetchSemanticsNodes().firstOrNull { it.positionInRoot.x < 200f }
+                if (node == null) { problems += "$t: no \"$label\" on the rail"; continue }
+                val results = mutableListOf<TextLayoutResult>()
+                node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(results)
+                val r = results.first()
+                if (r.lineCount != 1 || isCutOff(r)) problems += "$t: \"$label\" ${r.lineCount} lines"
+                if (node.positionInRoot.y + node.size.height > screenHeight) problems += "$t: \"$label\" below the screen"
+            }
+        }
+        assertAllFit(problems.distinct())
+    }
+    @Test fun fanPageLargestFontEclipse() { RuntimeEnvironment.setFontScale(1.3f); fanPage(PulseThemeId.ECLIPSE) }
+    @Test fun settingsLargestFontEclipse() { RuntimeEnvironment.setFontScale(1.3f); settings(PulseThemeId.ECLIPSE) }
+    @Test fun gamesLargestFontEclipse() { RuntimeEnvironment.setFontScale(1.3f); games(PulseThemeId.ECLIPSE) }
+
+    /** Quick Access at Android's larger font sizes, at the narrowest the bar gets: titles lost a word, "Close" broke in two. */
+    @Test fun quickAccessAtALargeFont() = quickAccessFont(1.15f)
+    @Test fun quickAccessAtTheLargestFont() = quickAccessFont(1.3f)
+    /**
+     * 1.5 only on the screens that offer it: the Odin 3 / Portal and the Pocket FIT (Android 15 and 16). The narrowest
+     * panel (280 dp) is the Retroid Pocket Nova's, whose Android 13 stops at 1.3, so it is held to 1.3 above.
+     */
+    @Test fun quickAccessAtTheOdinsLargestFont() = quickAccessFont(1.5f, listOf(ShotScreens.odinPanelWidth, ShotScreens.panelWidthAt(374f)))
+
+    private fun quickAccessFont(fontScale: Float, widths: List<Dp> = listOf(ShotScreens.minPanelWidth, ShotScreens.odinPanelWidth)) {
+        rule.mainClock.autoAdvance = false
+        com.kei.pulse.overlay.QuickAccessMemory.lastTab = 0
+        val nav = MutableSharedFlow<QuickAccessNavIntent>(extraBufferCapacity = 16)
+        var width by mutableStateOf(ShotScreens.minPanelWidth)
+        var theme by mutableStateOf(PulseThemeId.entries.first())
+        rule.setContent {
+            val base = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(base.density, fontScale)) {
+                key(width, theme) {
+                    ShotScreens.QuickAccessBar(AppSettings(themeId = theme, autoTdpDefaultEnabled = true, quickAccessEnabled = true, managedFanMode = com.kei.pulse.data.FanController.CUSTOM), width, nav)
+                }
+            }
+        }
+        val problems = mutableListOf<String>()
+        for (t in PulseThemeId.entries) for (w in widths) {
+            com.kei.pulse.overlay.QuickAccessMemory.lastTab = 0
+            switchTo { width = w; theme = t }
+            repeat(5) { tab ->
+                if (tab > 0) {
+                    nav.tryEmit(QuickAccessNavIntent.TAB_NEXT)
+                    step()
+                }
+                for (r in rule.textLayouts()) {
+                    val text = r.layoutInput.text.text
+                    if (r.lineCount > 0 && r.isLineEllipsized(r.lineCount - 1)) problems += "$t $w tab $tab: \"$text\" ellipsized"
+                    // One-word labels (a name of two words may wrap).
+                    if (text.contains(' ') && text != "QUICK ACCESS") continue
+                    val need = r.multiParagraph.maxIntrinsicWidth
+                    if (r.lineCount > 1 || need > r.size.width + 1f) problems += "$t $w tab $tab: \"$text\" needs ${need.toInt()} px, has ${r.size.width}, ${r.lineCount} lines"
+                }
+            }
+        }
+        assertAllFit(problems.distinct())
     }
 
     /**
@@ -327,6 +465,7 @@ class TextFitTest {
     @Test fun quickAccessCyberpunk() = quickAccess(PulseThemeId.CYBERPUNK)
     @Test fun quickAccessRonin() = quickAccess(PulseThemeId.RONIN)
     @Test fun quickAccessAdAstra() = quickAccess(PulseThemeId.ADASTRA)
+    @Test fun quickAccessEclipse() = quickAccess(PulseThemeId.ECLIPSE)
 
     // ── Tune screen (AutoTDP on, a tier, the fan editor open) ─────────────────────────────────────────────
 
@@ -373,6 +512,7 @@ class TextFitTest {
     @Test fun tuneCyberpunk() = tune(PulseThemeId.CYBERPUNK)
     @Test fun tuneRonin() = tune(PulseThemeId.RONIN)
     @Test fun tuneAdAstra() = tune(PulseThemeId.ADASTRA)
+    @Test fun tuneEclipse() = tune(PulseThemeId.ECLIPSE)
 
     // ── Fan page (Custom curve, Custom holding a temperature, a device mode; full and Screen-2 width) ─────────
 
@@ -410,6 +550,7 @@ class TextFitTest {
     @Test fun fanPageCyberpunk() = fanPage(PulseThemeId.CYBERPUNK)
     @Test fun fanPageRonin() = fanPage(PulseThemeId.RONIN)
     @Test fun fanPageAdAstra() = fanPage(PulseThemeId.ADASTRA)
+    @Test fun fanPageEclipse() = fanPage(PulseThemeId.ECLIPSE)
 
     // ── Settings (every category) ─────────────────────────────────────────────────────────────────────────
 
@@ -436,6 +577,7 @@ class TextFitTest {
     @Test fun settingsCyberpunk() = settings(PulseThemeId.CYBERPUNK)
     @Test fun settingsRonin() = settings(PulseThemeId.RONIN)
     @Test fun settingsAdAstra() = settings(PulseThemeId.ADASTRA)
+    @Test fun settingsEclipse() = settings(PulseThemeId.ECLIPSE)
 
     // ── Games (per-app profiles) ──────────────────────────────────────────────────────────────────────────
 
@@ -480,6 +622,7 @@ class TextFitTest {
     @Test fun gamesCyberpunk() = games(PulseThemeId.CYBERPUNK)
     @Test fun gamesRonin() = games(PulseThemeId.RONIN)
     @Test fun gamesAdAstra() = games(PulseThemeId.ADASTRA)
+    @Test fun gamesEclipse() = games(PulseThemeId.ECLIPSE)
 
     // ── In-game overlay (Compact, Detailed, Full) ─────────────────────────────────────────────────────────
 
@@ -554,6 +697,69 @@ class TextFitTest {
     @Test fun overlayCyberpunk() = overlay(PulseThemeId.CYBERPUNK)
     @Test fun overlayRonin() = overlay(PulseThemeId.RONIN)
     @Test fun overlayAdAstra() = overlay(PulseThemeId.ADASTRA)
+    @Test fun overlayEclipse() = overlay(PulseThemeId.ECLIPSE)
+
+    /**
+     * Eclipse's rows have fixed slots (so its lines never change length), which must hold the widest real values: a
+     * text wider than its slot is cut off without an ellipsis, which [isCutOff] can't see.
+     */
+    @Test fun eclipseOverlaySlotsHoldTheWidestValues() = overlaySlots(1f, listOf(PulseThemeId.ECLIPSE))
+
+    /** Android's larger font sizes: at the largest, the units fell out of their slots ("734" without MHz, 2026-12-01). Every theme. */
+    @Test fun overlayHoldsAtLargeFont() = overlaySlots(1.15f)
+    @Test fun overlayHoldsAtLargestFont() = overlaySlots(1.3f)
+    @Test fun overlayHoldsAtTheOdinsLargestFont() = overlaySlots(1.5f)
+
+    /** The narrowest screen (Nova), where the Compact bar has the least room: it cut "THERMAL", in some themes at the normal font. */
+    @Test @Config(qualifiers = "w640dp-h480dp-land-xhdpi") fun overlayHoldsNova() = overlaySlots(1f)
+    @Test @Config(qualifiers = "w640dp-h480dp-land-xhdpi") fun overlayHoldsAtLargestFontNova() = overlaySlots(1.3f)
+
+    private fun overlaySlots(fontScale: Float, themes: List<PulseThemeId> = PulseThemeId.entries) {
+        rule.mainClock.autoAdvance = false
+        val base = ShotScreens.osdStats(119f, hot = true)
+        val widest = base.copy(
+            telemetry = base.telemetry.copy(
+                gpuLoadPercent = 100, cpuLoadPercent = 100, gpuMhz = 1100, cpuClocksMhz = mapOf(0 to 4470), gpuTempC = 100, cpuTempC = 100,
+                ramUsedMb = 15_900, ramUsedPercent = 100,
+            ),
+            fps = base.fps?.copy(fps = 120f, avgFps = 119.9f, onePercentLowFps = 118f, frameTimeMs = 100.8f),
+            powerDrawW = 28.8f,
+            minutesLeft = 1_439,
+            sessionElapsedMs = 36_000_000L,
+            autoTdp = base.autoTdp?.copy(learned = false, learningPercent = 100, primeParked = true, biasLabel = "Efficient", targetFps = 120),
+        )
+        var preset by mutableStateOf(OverlayPreset.DETAILED)
+        var theme by mutableStateOf(themes.first())
+        rule.setContent {
+            val base = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(base.density, fontScale)) {
+                PulseTheme(settings = AppSettings(themeId = theme)) {
+                    Box(Modifier.fillMaxSize()) {
+                        key(preset, theme) {
+                            val els = if (preset == OverlayPreset.COMPACT) preset.elements else OverlayElement.entries.toSet()
+                            OverlayBody(widest, OverlayConfig(preset, 100, true, els, 100, 100))
+                        }
+                    }
+                }
+            }
+        }
+        val problems = mutableListOf<String>()
+        for (t in themes) for (which in listOf(OverlayPreset.DETAILED, OverlayPreset.FULL, OverlayPreset.COMPACT)) {
+            switchTo { preset = which; theme = t }
+            val where = "${t.name} ${which.name}"
+            problems += rule.clippedTexts().map { "$where: \"$it\"" }
+            for (r in rule.textLayouts()) {
+                val need = r.multiParagraph.maxIntrinsicWidth
+                if (r.lineCount == 1 && need > r.size.width + 1f) problems += "$where: \"${r.layoutInput.text.text}\" needs ${need.toInt()} px, has ${r.size.width}"
+            }
+            // Nothing runs off the screen either.
+            for (node in rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true).fetchSemanticsNodes()) {
+                val right = node.boundsInRoot.right
+                if (node.positionInRoot.x < 0f || right > rule.onRoot().fetchSemanticsNode().size.width) problems += "$where: off screen at $right"
+            }
+        }
+        assertAllFit(problems.distinct())
+    }
 
     private data class OsdCase(
         val preset: OverlayPreset,

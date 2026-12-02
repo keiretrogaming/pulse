@@ -56,6 +56,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.kei.pulse.data.FpsReader
 import com.kei.pulse.data.TelemetrySnapshot
@@ -157,7 +158,8 @@ fun SettingsDetailHeader(category: SettingsCategory, onBack: (() -> Unit)?) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
                 category.title,
-                style = numStyle(24.sp, s.ink).copy(fontFamily = s.title, fontWeight = FontWeight.Bold),
+                style = numStyle(24.sp, s.ink).copy(fontFamily = s.title, fontWeight = s.titleWeight),
+                modifier = Modifier.fitLine(s),
             )
             Text(category.blurb, style = metaStyle(13.sp))
         }
@@ -298,7 +300,7 @@ private fun ThemeCard(id: PulseThemeId, on: Boolean, onClick: () -> Unit, modifi
             .pulseFocusRing(shape)
             .clip(shape)
             .background(Brush.verticalGradient(listOf(t.cardTop.copy(alpha = 1f), t.screenBottom)))
-            .border(if (on) 2.dp else 1.dp, if (on) current.accent else t.hairline.copy(alpha = 1f).let { androidx.compose.ui.graphics.lerp(it, t.inkFaint, 0.3f) }, shape)
+            .border(if (on) 2.dp else 1.dp, if (on) current.accent else if (t.crimson) t.hairline.copy(alpha = 0.42f) else t.hairline.copy(alpha = 1f).let { androidx.compose.ui.graphics.lerp(it, t.inkFaint, 0.3f) }, shape)
             .selectable(selected = on, role = Role.RadioButton, onClick = onClick)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -322,12 +324,22 @@ private fun ThemeCard(id: PulseThemeId, on: Boolean, onClick: () -> Unit, modifi
             FitText(
                 modifier = Modifier.wrapContentHeight(unbounded = true),
                 text = if (t.capsTitles) id.label.uppercase() else id.label,
-                style = androidx.compose.ui.text.TextStyle(fontFamily = t.title, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = if (on) t.accentBright else t.ink),
+                style = androidx.compose.ui.text.TextStyle(
+                    fontFamily = t.title,
+                    fontWeight = if (t.eclipse) FontWeight.Normal else FontWeight.Bold,
+                    fontSize = 15.sp,
+                    letterSpacing = if (t.eclipse) 0.2.em else androidx.compose.ui.unit.TextUnit.Unspecified,
+                    color = if (on) t.accentBright else t.ink,
+                ),
             )
         }
         Text(
             id.tagline,
-            style = androidx.compose.ui.text.TextStyle(fontFamily = t.body, fontSize = 11.5.sp, lineHeight = 15.sp, color = t.inkDim),
+            // Two lines in the card's fixed slot: past 1.3 it needed three and ended in "…".
+            style = androidx.compose.ui.text.TextStyle(fontFamily = t.body, fontSize = 11.5.sp, lineHeight = 15.sp, color = t.inkDim).let {
+                val k = cappedTextScale()
+                if (k < 1f) it.copy(fontSize = it.fontSize * k, lineHeight = it.lineHeight * k) else it
+            },
             maxLines = 2,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
         )

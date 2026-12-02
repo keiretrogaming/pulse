@@ -1,11 +1,19 @@
 package com.kei.pulse.ui.theme
 
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.IntOffset
 import android.os.SystemClock
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -103,13 +111,31 @@ fun HudBackground(
         null
     }
 
+    // Eclipse's picture (2400 x 1350, decoded once), also only while it is the theme.
+    val eclipseArt = if (themeId == PulseThemeId.ECLIPSE) {
+        ImageBitmap.imageResource(com.kei.pulse.R.drawable.eclipse_world)
+    } else {
+        null
+    }
+
+    // Crimson's, the same. A squarer screen (Nova, the Thor's second) gets a taller picture, its star smaller and in
+    // the gap of the header.
+    val config = LocalConfiguration.current
+    val crimsonTall = crimsonTallPicture(config.screenWidthDp, config.screenHeightDp)
+    val crimsonArt = if (themeId == PulseThemeId.CRIMSON) {
+        ImageBitmap.imageResource(if (crimsonTall) com.kei.pulse.R.drawable.crimson_world_tall else com.kei.pulse.R.drawable.crimson_world)
+    } else {
+        null
+    }
+
     // 30fps ambient clock — a slow background gains nothing from 120Hz, and stepping the
     // clock (instead of an infinite transition) cuts the draw work ~4x on these panels.
     // Emits absolute seconds: Ronin's motion never loops; the other themes derive their
     // seamless 22s loop from it. Wraps every 2h (one invisible frame) for float precision.
     // Only ticks while the screen is visible (STARTED): with PULSE in Recents the loop must not keep waking.
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    val clock = produceState(0f, lifecycle) {
+    val clock = produceState(0f, lifecycle, themeId) {
+        if (themeId == PulseThemeId.ECLIPSE || themeId == PulseThemeId.CRIMSON) return@produceState
         lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
             while (true) {
                 value = (SystemClock.uptimeMillis() % 7_200_000L) / 1000f
@@ -122,6 +148,16 @@ fun HudBackground(
         modifier = modifier
             .fillMaxSize()
             .drawBehind {
+                if (eclipseArt != null) {
+                    // Eclipse never moves: it does not read the clock, so nothing redraws it.
+                    drawEclipse(eclipseArt)
+                    return@drawBehind
+                }
+                if (crimsonArt != null) {
+                    // Crimson is a still picture too.
+                    if (crimsonTall) drawCrimsonTall(crimsonArt) else drawCrimsonWide(crimsonArt, CrimsonStarGap.chipRight, 16.dp.toPx())
+                    return@drawBehind
+                }
                 val tau = clock.value
                 val t = (tau % 22f) / 22f
                 val w = size.width
@@ -310,3 +346,109 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawNeonGrid(
     drawLine(cyan.copy(alpha = 0.20f), Offset(0f, scanY), Offset(w, scanY), strokeWidth = 1.5f)
 }
 
+
+/**
+ * Eclipse: a baked still (a ringed world eclipsing its star, true black where the cards sit). Covers the screen; on a
+ * squarer screen it is the rings at the left that are cut, so the star stays between the two columns.
+ */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawEclipse(art: ImageBitmap) {
+    drawRect(Color.Black)
+    val k = max(size.width / art.width, size.height / art.height)
+    val w = (art.width * k).roundToInt()
+    val h = (art.height * k).roundToInt()
+    drawImage(
+        art,
+        dstOffset = IntOffset(((size.width - w) * ECLIPSE_STAR_X).roundToInt(), ((size.height - h) * ECLIPSE_STAR_Y).roundToInt()),
+        dstSize = IntSize(w, h),
+        filterQuality = FilterQuality.High,
+    )
+}
+
+/** Where the star sits in the picture (fractions); the same point of the screen keeps it on any shape of screen. */
+private const val ECLIPSE_STAR_X = 0.64f
+private const val ECLIPSE_STAR_Y = 0.14f
+
+/**
+ * Where the Tune header's profile chip ends (px in the window), once it has been laid out. The chip is as wide as the
+ * device's name and the per-game count make it, so Crimson's star is placed from it: just clear of the chip.
+ */
+internal object CrimsonStarGap {
+    var chipRight by mutableStateOf<Float?>(null)
+}
+
+/**
+ * Where Crimson's wide picture goes on a [w] x [h] screen: it covers the screen, and its star stands [gap] right of the
+ * profile chip's end ([chipRight]) with its big loop clear of it, as far as the picture's spare width allows. Before the
+ * chip is known, the star stands at [CRIMSON_WIDE_DEFAULT] of the width. Returns left, top, width, height.
+ */
+internal fun crimsonWidePlacement(w: Float, h: Float, artW: Float, artH: Float, chipRight: Float?, gap: Float): FloatArray {
+    val k = maxOf(w / artW, h / artH)
+    val iw = artW * k
+    val ih = artH * k
+    val r = CRIMSON_WIDE_R * iw
+    val want = if (chipRight != null) chipRight + gap + CRIMSON_LOOP_REACH * r else CRIMSON_WIDE_DEFAULT * w
+    val left = (want - CRIMSON_WIDE_X * iw).coerceIn(w - iw, 0f)
+    val top = (h - ih) * ECLIPSE_STAR_Y
+    return floatArrayOf(left, top, iw, ih)
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawCrimsonWide(art: ImageBitmap, chipRight: Float?, gap: Float) {
+    drawRect(Color.Black)
+    val (left, top, iw, ih) = crimsonWidePlacement(size.width, size.height, art.width.toFloat(), art.height.toFloat(), chipRight, gap)
+    drawImage(
+        art,
+        dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
+        dstSize = IntSize(iw.roundToInt(), ih.roundToInt()),
+        filterQuality = FilterQuality.High,
+    )
+}
+
+/** Where the star stands in the wide picture and its radius (fractions of the picture's width). */
+internal const val CRIMSON_WIDE_X = 0.7299f
+internal const val CRIMSON_WIDE_R = 0.15f
+
+/** How far the big loop reaches left of the star's centre, in radii (with its glow). */
+internal const val CRIMSON_LOOP_REACH = 0.70f
+
+/** Where the star stands before the chip has been laid out (the Odin 3's place). */
+internal const val CRIMSON_WIDE_DEFAULT = 0.712f
+
+/** Whether Crimson draws its tall picture: the screens squarer than 3 : 2. */
+internal fun crimsonTallPicture(widthDp: Int, heightDp: Int): Boolean = widthDp < heightDp * 1.5f
+
+/**
+ * Where Crimson's tall picture goes on a [w] x [h] screen: its star at [CRIMSON_TALL_X], [CRIMSON_TALL_Y] of the screen
+ * with a radius of [CRIMSON_TALL_R] of its width, so the star sits low, between the header's chip row and the cards, and
+ * its loop points into the space beside the PULSE switch. The picture always covers the screen (the star gives way
+ * first). Returns left, top, width, height.
+ */
+internal fun crimsonTallPlacement(w: Float, h: Float, artW: Float, artH: Float): FloatArray {
+    val k = maxOf(CRIMSON_TALL_R * w / (CRIMSON_STAR_R * artW), w / artW, h / artH)
+    val iw = artW * k
+    val ih = artH * k
+    val left = (CRIMSON_TALL_X * w - CRIMSON_STAR_X * iw).coerceIn(w - iw, 0f)
+    val top = (CRIMSON_TALL_Y * h - CRIMSON_STAR_Y * ih).coerceIn(h - ih, 0f)
+    return floatArrayOf(left, top, iw, ih)
+}
+
+/** Crimson's tall picture (Nova, the Thor's second screen), placed by its star. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawCrimsonTall(art: ImageBitmap) {
+    drawRect(Color.Black)
+    val (left, top, iw, ih) = crimsonTallPlacement(size.width, size.height, art.width.toFloat(), art.height.toFloat())
+    drawImage(
+        art,
+        dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
+        dstSize = IntSize(iw.roundToInt(), ih.roundToInt()),
+        filterQuality = FilterQuality.High,
+    )
+}
+
+/** Where the star stands in the tall picture, and its radius (fractions of the picture's width and height; the radius of its width). */
+internal const val CRIMSON_STAR_X = 0.6063f
+internal const val CRIMSON_STAR_Y = 0.4559f
+internal const val CRIMSON_STAR_R = 0.1099f
+
+/** Where the star goes on the screen (fractions of its width and height) and its radius (of the width). */
+internal const val CRIMSON_TALL_X = 0.62f
+internal const val CRIMSON_TALL_Y = 0.30f
+internal const val CRIMSON_TALL_R = 0.115f

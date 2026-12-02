@@ -12,6 +12,7 @@ enum class PulseThemeId(val label: String, val tagline: String) {
     CYBERPUNK("Cyberpunk", "Neon grid"),
     RONIN("Ronin", "Ink, blade, and autumn"),
     ADASTRA("Ad Astra", "To the stars"),
+    ECLIPSE("Eclipse", "Totality"),
 }
 
 enum class TileInteractionBehavior {

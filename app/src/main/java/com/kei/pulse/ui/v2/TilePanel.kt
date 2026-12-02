@@ -1,5 +1,7 @@
 package com.kei.pulse.ui.v2
 
+import androidx.compose.ui.text.font.FontWeight
+import com.kei.pulse.overlay.eclipseEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -73,6 +75,7 @@ fun TilePanel(
                 .padding(12.dp)
                 .widthIn(max = 920.dp)
                 .fillMaxWidth()
+                .then(if (s.eclipse) Modifier.eclipseEdge(s.cardRadius) else if (s.crimson) Modifier.emberRim(s.cardRadius) else Modifier)
                 .clip(s.cardShape)
                 .background(MaterialTheme.colorScheme.surface)
                 .pointerInput(Unit) { detectTapGestures { } },
@@ -93,7 +96,11 @@ fun TilePanel(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
-                            Text("PULSE", style = labelStyle(12.sp, s.accentBright, 0.24f), maxLines = 1)
+                            Text(
+                                "PULSE",
+                                style = if (s.eclipse) labelStyle(15.sp, s.ink, 0.34f).copy(fontWeight = FontWeight.Light) else labelStyle(12.sp, s.accentBright, 0.24f),
+                                maxLines = 1,
+                            )
                             Text(
                                 note.orEmpty(),
                                 style = bodyStyle(13.sp, s.ink).copy(lineHeight = 16.sp),

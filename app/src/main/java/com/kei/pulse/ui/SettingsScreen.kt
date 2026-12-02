@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,7 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Slider
+import com.kei.pulse.ui.v2.PSlider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -519,7 +520,7 @@ fun SettingsScreen(
             // Detailed and Full can be shrunk (each keeps its own size); the docked Compact bar has none.
             if (com.kei.pulse.model.OverlayScale.appliesTo(overlayPreset)) {
                 SettingsControlGroup(label = "${overlayPreset.label} size · $overlayScalePercent%") {
-                    Slider(
+                    PSlider(
                         modifier = Modifier.pulseFocusRing(RoundedCornerShape(50)),
                         value = overlayScalePercent.toFloat(),
                         onValueChange = { onOverlayScaleChange(it.roundToInt()) },
@@ -529,7 +530,7 @@ fun SettingsScreen(
                 }
             }
             SettingsControlGroup(label = "Opacity · $overlayOpacity%") {
-                Slider(
+                PSlider(
                     modifier = Modifier.pulseFocusRing(RoundedCornerShape(50)),
                     value = overlayOpacity.toFloat(),
                     onValueChange = { onOverlayOpacityChange(it.roundToInt()) },
@@ -758,7 +759,10 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.width(72.dp),
+                        // At least 72 dp, wider when the text is: "AYANEO" broke in two at the largest text.
+                        modifier = Modifier.widthIn(min = 72.dp),
+                        maxLines = 1,
+                        softWrap = false,
                     )
                     Text(
                         text = devices.joinToString(" · "),

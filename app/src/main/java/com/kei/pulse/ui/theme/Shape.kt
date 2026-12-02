@@ -7,7 +7,7 @@ import androidx.compose.ui.unit.dp
 
 /** Material shapes for one theme, so existing dialogs, buttons and cards follow the 2.0 shape language. */
 fun pulseShapes(s: PulseStyle): Shapes = when (s.cardForm) {
-    CardForm.ROUNDED -> Shapes(
+    CardForm.ROUNDED, CardForm.VOID -> Shapes(
         extraSmall = RoundedCornerShape(6.dp), small = RoundedCornerShape(10.dp), medium = RoundedCornerShape(14.dp),
         large = RoundedCornerShape(18.dp), extraLarge = RoundedCornerShape(24.dp),
     )
@@ -18,7 +18,7 @@ fun pulseShapes(s: PulseStyle): Shapes = when (s.cardForm) {
         large = CutCornerShape(topStart = 14.dp, bottomEnd = 14.dp),
         extraLarge = CutCornerShape(topStart = 18.dp, bottomEnd = 18.dp),
     )
-    CardForm.SQUARE -> Shapes(
+    CardForm.SQUARE, CardForm.EMBER -> Shapes(
         extraSmall = RoundedCornerShape(2.dp), small = RoundedCornerShape(2.dp), medium = RoundedCornerShape(4.dp),
         large = RoundedCornerShape(4.dp), extraLarge = RoundedCornerShape(6.dp),
     )

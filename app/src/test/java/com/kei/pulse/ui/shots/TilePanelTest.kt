@@ -134,6 +134,10 @@ class TilePanelTest {
 
     @Test @Config(qualifiers = NOVA) fun fitsTheNovaInTheWidestTheme() { show(theme = PulseThemeId.CYBERPUNK, wattCaps = false); fits() }
 
+    @Test fun fitsThePortalInEclipse() { show(theme = PulseThemeId.ECLIPSE); fits() }
+
+    @Test @Config(qualifiers = NOVA) fun fitsTheNovaInEclipse() { show(theme = PulseThemeId.ECLIPSE, wattCaps = false); fits() }
+
     @Test @Config(qualifiers = PORTRAIT) fun fitsAPortraitScreen() { show(theme = PulseThemeId.SIGNAL); fits() }
 
     @Test
@@ -274,6 +278,7 @@ class TilePanelTest {
     @Test fun shotCyberpunk() = shot(PulseThemeId.CYBERPUNK)
     @Test fun shotRonin() = shot(PulseThemeId.RONIN)
     @Test fun shotAdAstra() = shot(PulseThemeId.ADASTRA)
+    @Test fun shotEclipse() = shot(PulseThemeId.ECLIPSE)
     @Test fun shotAdAstraTier() = shot(PulseThemeId.ADASTRA, autoTdp = false)
     @Test @Config(qualifiers = NOVA) fun shotNova() {
         ShotSupport.requireShots()

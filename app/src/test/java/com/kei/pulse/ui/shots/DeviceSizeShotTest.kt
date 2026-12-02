@@ -75,6 +75,7 @@ class DeviceSizeShotTest {
 
     @Test fun fanCyberpunk() = fanPage("dev_fan_cyberpunk", PulseThemeId.CYBERPUNK)
     @Test fun fanAdAstra() = fanPage("dev_fan_adastra", PulseThemeId.ADASTRA)
+    @Test fun fanEclipse() = fanPage("dev_fan_eclipse", PulseThemeId.ECLIPSE)
     @Test fun fanRoninHold() = fanPage("dev_fan_ronin_hold", PulseThemeId.RONIN, hold = true)
     @Test fun fanSignalNarrow() = fanPage("dev_fan_signal_narrow", PulseThemeId.SIGNAL, width = 580.dp)
 
@@ -136,11 +137,19 @@ class DeviceSizeShotTest {
     @Test fun bannerExitAdAstra() = banner("dev_banner_exit_adastra", PulseThemeId.ADASTRA,
         com.kei.pulse.model.SwitchBanner.exit(false, "Custom"))
 
+    @Test fun bannerEnterEclipse() = banner("dev_banner_eclipse", PulseThemeId.ECLIPSE,
+        com.kei.pulse.model.SwitchBanner.autoTdpEntry("Coffee Talk Tokyo", com.kei.pulse.model.AutoTdpBias.EFFICIENT, 60))
+
     @Test fun qaSignal() = quickAccess("dev_qa_signal", PulseThemeId.SIGNAL, ShotScreens.odinPanelWidth)
     @Test fun qaCrimson() = quickAccess("dev_qa_crimson", PulseThemeId.CRIMSON, ShotScreens.odinPanelWidth)
     @Test fun qaCyberpunk() = quickAccess("dev_qa_cyberpunk", PulseThemeId.CYBERPUNK, ShotScreens.odinPanelWidth)
     @Test fun qaRonin() = quickAccess("dev_qa_ronin", PulseThemeId.RONIN, ShotScreens.odinPanelWidth)
     @Test fun qaAdAstra() = quickAccess("dev_qa_adastra", PulseThemeId.ADASTRA, ShotScreens.odinPanelWidth)
+    @Test fun qaEclipse() = quickAccess("dev_qa_eclipse", PulseThemeId.ECLIPSE, ShotScreens.odinPanelWidth)
+    @Test fun qaEclipseMin() = quickAccess("dev_qa_eclipse_280", PulseThemeId.ECLIPSE, ShotScreens.minPanelWidth)
+    @Test fun qaEclipseMax() = quickAccess("dev_qa_eclipse_max", PulseThemeId.ECLIPSE, ShotScreens.maxPanelWidth)
+    @Test fun qaEclipseFan() = quickAccess("dev_qa_eclipse_fan", PulseThemeId.ECLIPSE, ShotScreens.odinPanelWidth, tabs = 1)
+    @Test fun qaEclipseSystem() = quickAccess("dev_qa_eclipse_system", PulseThemeId.ECLIPSE, ShotScreens.odinPanelWidth, tabs = 4)
     @Test fun qaAdAstraMin() = quickAccess("dev_qa_adastra_280", PulseThemeId.ADASTRA, ShotScreens.minPanelWidth)
 
     @Test fun qaAdAstraBottom() {
@@ -189,6 +198,7 @@ class DeviceSizeShotTest {
     @Test fun focusCyberpunk() = focus("dev_focus_cyberpunk", PulseThemeId.CYBERPUNK)
     @Test fun focusRonin() = focus("dev_focus_ronin", PulseThemeId.RONIN)
     @Test fun focusAdAstra() = focus("dev_focus_adastra", PulseThemeId.ADASTRA)
+    @Test fun focusEclipse() = focus("dev_focus_eclipse", PulseThemeId.ECLIPSE)
 
     /** The Mode row on its own, at the width it has on the Odin's Tune screen (scrolling a test screen hangs:
      *  the animated background never lets it go idle). */
@@ -211,9 +221,11 @@ class DeviceSizeShotTest {
     }
 
     @Test fun modesAdAstra() = modes("dev_modes_adastra", PulseThemeId.ADASTRA)
+    @Test fun modesEclipse() = modes("dev_modes_eclipse", PulseThemeId.ECLIPSE)
     @Test fun modesCyberpunk() = modes("dev_modes_cyberpunk", PulseThemeId.CYBERPUNK)
 
     @Test fun tuneAdAstra() = tune("dev_tune_adastra", PulseThemeId.ADASTRA)
+    @Test fun tuneEclipse() = tune("dev_tune_eclipse", PulseThemeId.ECLIPSE)
     @Test fun tuneCyberpunk() = tune("dev_tune_cyberpunk", PulseThemeId.CYBERPUNK)
     @Test fun tuneSignal() = tune("dev_tune_signal", PulseThemeId.SIGNAL)
     @Test fun tuneRonin() = tune("dev_tune_ronin", PulseThemeId.RONIN)
@@ -226,6 +238,10 @@ class DeviceSizeShotTest {
     }
 
     @Test fun settingsAdAstraOverlay() = settings("dev_settings_adastra_overlay", PulseThemeId.ADASTRA, SettingsCategory.OVERLAY)
+    @Test fun settingsEclipseGeneral() = settings("dev_settings_eclipse_general", PulseThemeId.ECLIPSE, SettingsCategory.GENERAL)
+    @Test fun settingsEclipseProfiles() = settings("dev_settings_eclipse_profiles", PulseThemeId.ECLIPSE, SettingsCategory.PROFILES)
+    @Test fun settingsEclipseOverlay() = settings("dev_settings_eclipse_overlay", PulseThemeId.ECLIPSE, SettingsCategory.OVERLAY)
+    @Test fun settingsEclipseAppearance() = settings("dev_settings_eclipse_appearance", PulseThemeId.ECLIPSE, SettingsCategory.APPEARANCE)
     @Test fun settingsCrimsonAppearance() = settings("dev_settings_crimson_appearance", PulseThemeId.CRIMSON, SettingsCategory.APPEARANCE)
     @Test fun settingsSignalGeneral() = settings("dev_settings_signal_general", PulseThemeId.SIGNAL, SettingsCategory.GENERAL)
     @Test fun settingsRoninProfiles() = settings("dev_settings_ronin_profiles", PulseThemeId.RONIN, SettingsCategory.PROFILES)
@@ -269,6 +285,7 @@ class DeviceSizeShotTest {
     }
 
     @Test fun overlayAdAstra() = overlay("dev_osd_adastra", PulseThemeId.ADASTRA)
+    @Test fun overlayEclipse() = overlay("dev_osd_eclipse", PulseThemeId.ECLIPSE)
 
     /** Full at 100 % beside Full at 75 % and Detailed at 85 %, on the real screen. */
     @Test fun overlaySizes() {

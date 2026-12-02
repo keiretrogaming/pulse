@@ -25,10 +25,16 @@ enum class CardForm {
 
     /** Ad Astra: smoked glass, 6 dp corners, "+" crosshairs on two corners. */
     GLASS,
+
+    /** Eclipse: black, a hairline, and one star breaking over an edge. */
+    VOID,
+
+    /** Crimson: plain dark glass, with the light of a horizon along its foot. */
+    EMBER,
 }
 
 /** The mark drawn before a section label. */
-enum class LabelMark { BAR, SLASH, NONE }
+enum class LabelMark { BAR, SLASH, NONE, RING }
 
 /**
  * Every visual token of one 2.0 theme. Read it with [LocalPulseStyle]; [PulseTheme] provides it, so the main
@@ -66,7 +72,7 @@ data class PulseStyle(
     val labelTracking: Float,
     val body: FontFamily,
     val meta: FontFamily,
-    /** Ronin and Ad Astra set screen titles in capitals ("TUNE"). */
+    /** Ronin, Ad Astra and Eclipse set screen titles in capitals ("TUNE"). */
     val capsTitles: Boolean,
     // Form
     val cardForm: CardForm,
@@ -86,6 +92,8 @@ data class PulseStyle(
             CardForm.CHAMFER -> CutCornerShape(topStart = 14.dp, bottomEnd = 14.dp)
             CardForm.SQUARE -> RoundedCornerShape(4.dp)
             CardForm.GLASS -> RoundedCornerShape(6.dp)
+            CardForm.VOID -> RoundedCornerShape(24.dp)
+            CardForm.EMBER -> RoundedCornerShape(14.dp)
         }
 
     /** Tiles, segments, buttons: one step smaller than a card. */
@@ -95,6 +103,8 @@ data class PulseStyle(
             CardForm.CHAMFER -> CutCornerShape(topStart = 8.dp, bottomEnd = 8.dp)
             CardForm.SQUARE -> RoundedCornerShape(2.dp)
             CardForm.GLASS -> RoundedCornerShape(5.dp)
+            CardForm.VOID -> RoundedCornerShape(22.dp)
+            CardForm.EMBER -> RoundedCornerShape(9.dp)
         }
 
     val chipShape: CornerBasedShape
@@ -103,7 +113,22 @@ data class PulseStyle(
             CardForm.CHAMFER -> CutCornerShape(topStart = 6.dp, bottomEnd = 6.dp)
             CardForm.SQUARE -> RoundedCornerShape(2.dp)
             CardForm.GLASS -> RoundedCornerShape(4.dp)
+            CardForm.VOID -> RoundedCornerShape(999.dp)
+            CardForm.EMBER -> RoundedCornerShape(7.dp)
         }
+
+    /** Eclipse draws its own meters, rings, switch and overlay panels. */
+    val eclipse: Boolean get() = cardForm == CardForm.VOID
+
+    /** Crimson draws its own meters, marks and light (ui/v2/CrimsonKit.kt). */
+    val crimson: Boolean get() = cardForm == CardForm.EMBER
+
+    /** Screen and card titles: Eclipse's are thin, everyone else's bold. Small caps labels follow the same split. */
+    val titleWeight: FontWeight get() = if (eclipse) FontWeight.Light else FontWeight.Bold
+    val labelWeight: FontWeight get() = if (eclipse) FontWeight.Medium else FontWeight.Bold
+
+    /** The themes whose overlay pieces are rounded boxes (Signal, Crimson, Eclipse). */
+    val soft: Boolean get() = cardForm == CardForm.ROUNDED || cardForm == CardForm.VOID || cardForm == CardForm.EMBER
 
     val cardRadius: Dp
         get() = when (cardForm) {
@@ -111,6 +136,8 @@ data class PulseStyle(
             CardForm.CHAMFER -> 0.dp
             CardForm.SQUARE -> 4.dp
             CardForm.GLASS -> 6.dp
+            CardForm.VOID -> 24.dp
+            CardForm.EMBER -> 14.dp
         }
 }
 
@@ -135,17 +162,17 @@ fun pulseStyleFor(themeId: PulseThemeId, customAccent: Color? = null): PulseStyl
         )
         PulseThemeId.CRIMSON -> PulseStyle(
             id = themeId,
-            accent = Color(0xFFFF2E3A), accentBright = Color(0xFFFFB3B8), accentDeep = Color(0xFF6E1219),
-            accent2 = Color(0xFFFF2E3A),
-            ink = Color(0xFFF5E7E8), inkDim = Color(0xFFB89EA0), inkFaint = Color(0xFF8C7174),
-            good = Color(0xFF7FD9A0), warn = Color(0xFFF2A93B), hot = Color(0xFFFF5D6C),
-            screenTop = Color(0xFF2A1013), screenBottom = Color(0xFF0B0405),
-            cardTop = Color(0xFF291012), cardBottom = Color(0xFF1B090B),
-            hairline = Color(0xFF37191B), well = Color(0xFF1F0D0E), track = Color(0xFF2C1517),
-            display = ChakraPetch, displayWeight = FontWeight.Bold, title = ChakraPetch, label = ChakraPetch,
-            labelTracking = 0.2f, body = Inter, meta = Inter, capsTitles = false,
-            cardForm = CardForm.ROUNDED, labelMark = LabelMark.BAR,
-            pins = true, crosshairs = false, glitch = false, glow = 0.8f,
+            accent = Color(0xFFF2452A), accentBright = Color(0xFFFFB27A), accentDeep = Color(0xFF6B120C),
+            accent2 = Color(0xFFFFA75E),
+            ink = Color(0xFFFBF3EF), inkDim = Color(0xFFB9A49D), inkFaint = Color(0xFF8A746D),
+            good = Color(0xFFFFB27A), warn = Color(0xFFFFB84D), hot = Color(0xFFFF5A4D),
+            screenTop = Color(0xFF050101), screenBottom = Color(0xFF050101),
+            cardTop = Color(0xD0050101), cardBottom = Color(0xD8080202),
+            hairline = Color(0x24FFB09A), well = Color(0x80040000), track = Color(0xFF2A1512),
+            display = SairaEmber, displayWeight = FontWeight.SemiBold, title = SairaEmber, label = Inter,
+            labelTracking = 0.14f, body = Inter, meta = Inter, capsTitles = false,
+            cardForm = CardForm.EMBER, labelMark = LabelMark.NONE,
+            pins = false, crosshairs = false, glitch = false, glow = 0.5f,
         )
         PulseThemeId.CYBERPUNK -> PulseStyle(
             id = themeId,
@@ -188,6 +215,20 @@ fun pulseStyleFor(themeId: PulseThemeId, customAccent: Color? = null): PulseStyl
             labelTracking = 0.32f, body = SairaBody, meta = SairaBody, capsTitles = true,
             cardForm = CardForm.GLASS, labelMark = LabelMark.NONE,
             pins = false, crosshairs = true, glitch = false, glow = 0.7f,
+        )
+        PulseThemeId.ECLIPSE -> PulseStyle(
+            id = themeId,
+            accent = Color(0xFFF6F1E8), accentBright = Color(0xFFFFFFFF), accentDeep = Color(0xFF4C4B4A),
+            accent2 = Color(0xFF9CC8FF),
+            ink = Color(0xFFF5F5F4), inkDim = Color(0xFFA3A5AA), inkFaint = Color(0xFF777A80),
+            good = Color(0xFFF6F1E8), warn = Color(0xFFFFC267), hot = Color(0xFFFF5C6E),
+            screenTop = Color.Black, screenBottom = Color.Black,
+            cardTop = Color(0x8F000000), cardBottom = Color(0x8F000000),
+            hairline = Color(0x26FFFFFF), well = Color(0x66000000), track = Color(0xFF1D1D20),
+            display = SairaThin, displayWeight = FontWeight.Light, title = SairaThin, label = SairaThin,
+            labelTracking = 0.22f, body = Inter, meta = Inter, capsTitles = true,
+            cardForm = CardForm.VOID, labelMark = LabelMark.RING,
+            pins = false, crosshairs = false, glitch = false, glow = 0.5f,
         )
     }
     return if (customAccent != null) base.copy(accent = customAccent, accentBright = customAccent) else base

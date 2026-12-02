@@ -1,5 +1,10 @@
 package com.kei.pulse.overlay
 
+import androidx.compose.ui.graphics.drawscope.inset
+import androidx.compose.ui.graphics.drawscope.translate
+import com.kei.pulse.ui.v2.FIT_MIN_SCALE
+import com.kei.pulse.ui.v2.drawEclipseLine
+import androidx.compose.foundation.Canvas
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -80,10 +85,15 @@ import com.kei.pulse.ui.v2.FitText
 import com.kei.pulse.ui.v2.GhostButton
 import com.kei.pulse.ui.v2.ScrollMoreHint
 import com.kei.pulse.ui.v2.bodyStyle
+import com.kei.pulse.ui.v2.drawTicks
+import com.kei.pulse.ui.v2.shrinkToFit
+import com.kei.pulse.ui.v2.systemFontScale
+import com.kei.pulse.ui.v2.fitLine
 import com.kei.pulse.ui.v2.hasMoreBelow
 import com.kei.pulse.ui.v2.labelStyle
 import com.kei.pulse.ui.v2.metaStyle
 import com.kei.pulse.ui.v2.numStyle
+import com.kei.pulse.ui.v2.trimTracking
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -138,12 +148,28 @@ fun QuickAccessContent(
     val stats by statsFlow.collectAsState()
     val settings by settingsFlow.collectAsState()
     val perApp by perAppFlow.collectAsState()
-    QuickAccessPanel(stats, settings, perApp, navIntents, fpsOptions, onClose, onAction)
+    // Like the overlay, its text follows Android's size up to 1.3: past that its fixed-width rows ran out of room ("120"
+    // read "12" at the Pocket FIT's width at 1.5).
+    com.kei.pulse.ui.v2.CappedTextScale {
+        QuickAccessPanel(stats, settings, perApp, navIntents, fpsOptions, onClose, onAction)
+    }
 }
 
 @Composable
 private fun QuickAccessHandle(onExpand: () -> Unit) {
     val st = LocalPulseStyle.current
+    if (st.eclipse || st.crimson) {
+        Box(
+            modifier = Modifier
+                .size(width = 22.dp, height = 66.dp)
+                .drawBehind { if (st.crimson) drawCrimsonHandle() else drawEclipseHandle(st.accentBright) }
+                .clickable { onExpand() },
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            Icon(Icons.Rounded.ChevronLeft, contentDescription = "Open Quick Access bar", tint = st.ink.copy(alpha = 0.8f), modifier = Modifier.size(13.dp))
+        }
+        return
+    }
     Box(
         modifier = Modifier
             .size(width = 22.dp, height = 66.dp)
@@ -273,15 +299,34 @@ private fun QuickAccessPanel(
                 alpha = enter
                 translationX = (1f - enter) * 36.dp.toPx()
             }
+            .then(
+                if (st.eclipse) {
+                    // Floats just off the screen's edges, so the star and the light along its own edge are whole.
+                    Modifier
+                        .padding(ECLIPSE_PANEL_MARGIN)
+                        .eclipseEdge(ECLIPSE_PANEL_CORNER)
+                        .clip(RoundedCornerShape(ECLIPSE_PANEL_CORNER))
+                } else {
+                    Modifier
+                },
+            )
             .background(
                 Brush.verticalGradient(
-                    listOf(
-                        lerp(st.screenTop, Color.Black, 0.35f).copy(alpha = 0.96f),
-                        lerp(st.screenBottom, Color.Black, 0.3f).copy(alpha = 0.97f),
-                    ),
+                    if (st.crimson) {
+                        listOf(CrimsonPanelTop, CrimsonPanelBottom)
+                    } else if (st.eclipse) {
+                        listOf(Color.Black.copy(alpha = 0.93f), Color.Black.copy(alpha = 0.95f))
+                    } else {
+                        listOf(
+                            lerp(st.screenTop, Color.Black, 0.35f).copy(alpha = 0.96f),
+                            lerp(st.screenBottom, Color.Black, 0.3f).copy(alpha = 0.97f),
+                        )
+                    },
                 ),
             )
+            .then(if (st.crimson) Modifier.crimsonQaPicture() else Modifier)
             .drawBehind {
+                if (st.eclipse || st.crimson) return@drawBehind
                 // The lit edge facing the game: a 2 dp accent line with a soft inner glow.
                 drawRect(
                     Brush.horizontalGradient(listOf(accent.copy(alpha = 0.22f), Color.Transparent), endX = 14.dp.toPx()),
@@ -292,23 +337,27 @@ private fun QuickAccessPanel(
     ) {
         // Header: mark, title, the live readouts. Compact: the readouts sit under the title (the selected tab
         // names the page), because beside it they left the title three letters ("QUIC").
-        val titleStyle = numStyle(17.sp, st.ink).copy(fontFamily = st.title, fontWeight = FontWeight.Bold, letterSpacing = 0.06.em)
+        // A large system font: less air in the footer (and between Eclipse's letters), so the words stay whole.
+        val largeFont = systemFontScale() > 1.2f
+        val tracking = if (largeFont) 0.10f else 0.24f
+        val titleStyle = numStyle(17.sp, st.ink).copy(fontFamily = st.title, fontWeight = st.titleWeight, letterSpacing = if (st.eclipse) tracking.em else 0.06.em)
         val readouts: @Composable () -> Unit = {
             StatChip(stats.fps?.fps?.takeIf { it > 0f }?.roundToInt()?.toString() ?: "—", "fps")
             stats.powerDrawW?.let { StatChip(String.format(java.util.Locale.US, "%.1f", it), "W") }
             // "°C", not a bare "°" (which reads as Fahrenheit), as a small unit like "fps" and "W".
-            stats.telemetry.cpuTempC?.let { StatChip("$it", "°C", meterTempColor(it)) }
+            // Eclipse: the same white / amber / red as its overlay panels, on screen beside it.
+            stats.telemetry.cpuTempC?.let { StatChip("$it", "°C", if (st.eclipse || st.crimson) tempTone(it, st) else meterTempColor(it)) }
         }
         if (compact) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = if (st.eclipse) 18.dp else 16.dp, end = 12.dp, top = if (st.eclipse) 11.dp else 12.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 AppMark(size = 36.dp)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    FitText("QUICK ACCESS", titleStyle)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { readouts() }
+                    FitText("QUICK ACCESS", titleStyle, modifier = if (st.eclipse) Modifier.trimTracking(17.sp, tracking).fitLine(st) else Modifier.fitLine(st))
+                    Row(Modifier.shrinkToFit(), horizontalArrangement = Arrangement.spacedBy(6.dp)) { readouts() }
                 }
             }
         } else {
@@ -346,7 +395,7 @@ private fun QuickAccessPanel(
                     // Compact: icons only, and the selected tab widens to carry its name (there is no room for
                     // five names side by side — "Overlay" was cut to "Overla").
                     val weight by animateFloatAsState(
-                        targetValue = if (compact && selectedTab) SELECTED_TAB_WEIGHT else 1f,
+                        targetValue = if (compact && selectedTab) (if (st.eclipse) SELECTED_TAB_WEIGHT_ECLIPSE else SELECTED_TAB_WEIGHT) else 1f,
                         animationSpec = tween(if (reduce) 0 else 180, easing = FastOutSlowInEasing),
                         label = "qaTabWeight",
                     )
@@ -374,8 +423,9 @@ private fun QuickAccessPanel(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(if (st.eclipse || st.crimson) Modifier.eclipseListFade(cursor < items.lastIndex && listScroll.hasMoreBelow()) else Modifier)
                     .verticalScroll(listScroll)
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                    .padding(horizontal = if (st.eclipse) 9.dp else 14.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 items.forEachIndexed { i, item -> item.render(i == cursor) }
@@ -386,7 +436,7 @@ private fun QuickAccessPanel(
                 more = cursor < items.lastIndex && listScroll.hasMoreBelow(),
                 // inset past the panel's lit left edge, so the fade never cuts the accent line
                 modifier = Modifier.padding(start = 3.dp),
-                fadeColor = lerp(st.screenBottom, Color.Black, 0.3f).copy(alpha = 0.97f),
+                fadeColor = if (st.eclipse || st.crimson) null else lerp(st.screenBottom, Color.Black, 0.3f).copy(alpha = 0.97f),
                 chevronAlignment = Alignment.BottomEnd,
                 chevronPadding = PaddingValues(end = 42.dp, bottom = 2.dp),
                 badge = false,
@@ -394,7 +444,7 @@ private fun QuickAccessPanel(
         }
         // Footer: the applied-feedback line, then the controller legend + Close (touch).
         Column(
-            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 12.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = if (largeFont) 10.dp else 14.dp, end = if (largeFont) 10.dp else 14.dp, top = if (st.eclipse) 3.dp else 6.dp, bottom = if (st.eclipse) 10.dp else 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val flashing = flash
@@ -413,7 +463,7 @@ private fun QuickAccessPanel(
                     Text(flashing, style = bodyStyle(13.sp, st.ink, FontWeight.Medium), maxLines = 1)
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (largeFont) 6.dp else 12.dp)) {
                 ButtonHint("A", st.good, "Select")
                 ButtonHint("B", st.hot, "Close")
                 // Compact: no room for the D-pad legend; the focus ring shows what ↑/↓ and ←/→ move.
@@ -433,9 +483,27 @@ private fun QuickAccessPanel(
 /** How much wider the selected tab is than the others in the compact bar (room for its name). */
 private const val SELECTED_TAB_WEIGHT = 2.5f
 
+/** Eclipse's tabs are rounder, so the name needs a little more of the row. */
+private const val SELECTED_TAB_WEIGHT_ECLIPSE = 3.2f
+
+/** Eclipse's floating panel: its margin inside the window (room for the star) and its corner. */
+private val ECLIPSE_PANEL_MARGIN = 6.dp
+private val ECLIPSE_PANEL_CORNER = 26.dp
+
 @Composable
 private fun StatChip(value: String, unit: String?, color: Color = LocalPulseStyle.current.ink) {
     val st = LocalPulseStyle.current
+    if (st.eclipse || st.crimson) {
+        // Facts under the title, not boxes.
+        Row(modifier = Modifier.padding(end = 6.dp)) {
+            Text(value, style = numStyle(15.sp, color).copy(fontWeight = FontWeight.Medium), maxLines = 1, modifier = Modifier.alignByBaseline().fitLine(st))
+            unit?.let {
+                Spacer(Modifier.width(3.dp))
+                Text(it, style = metaStyle(10.5.sp), modifier = Modifier.alignByBaseline(), maxLines = 1)
+            }
+        }
+        return
+    }
     Row(
         modifier = Modifier
             .clip(st.chipShape.let { androidx.compose.foundation.shape.RoundedCornerShape(6.dp) })
@@ -499,7 +567,7 @@ private fun TabButton(
             .then(
                 if (selected) {
                     Modifier
-                        .background(Brush.verticalGradient(listOf(st.accent.copy(alpha = 0.22f), st.accent.copy(alpha = 0.06f))))
+                        .background(Brush.verticalGradient(if (st.eclipse) listOf(st.accent.copy(alpha = 0.13f), st.accent.copy(alpha = 0.03f)) else listOf(st.accent.copy(alpha = 0.22f), st.accent.copy(alpha = 0.06f))))
                         .border(1.dp, st.accent.copy(alpha = 0.6f), st.controlShape)
                 } else {
                     Modifier
@@ -515,7 +583,7 @@ private fun TabButton(
     ) {
         Icon(icon, contentDescription = null, tint = if (selected) st.accent else st.inkDim, modifier = Modifier.size(16.dp))
         if (showLabel) {
-            FitText(label, bodyStyle(11.sp, if (selected) st.accentBright else st.inkDim, FontWeight.SemiBold))
+            FitText(label, bodyStyle(11.sp, if (selected) st.accentBright else st.inkDim, FontWeight.SemiBold), minScale = FIT_MIN_SCALE / systemFontScale())
         }
     }
 }
@@ -856,6 +924,25 @@ private fun QaSlider(label: String, percent: Int, onSet: (Int) -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(label, style = bodyStyle(15.sp, QaColors.Text, FontWeight.Medium), modifier = Modifier.weight(1f))
             Text("$percent%", style = numStyle(15.sp, accent).copy(fontWeight = FontWeight.SemiBold))
+        }
+        val s = LocalPulseStyle.current
+        if (s.eclipse || s.crimson) {
+            Canvas(
+                Modifier
+                    .fillMaxWidth()
+                    .height(16.dp)
+                    .pointerInput(Unit) {
+                        detectTapGestures { offset -> onSetState.value((offset.x / size.width * 100f).roundToInt().coerceIn(0, 100)) }
+                    },
+            ) {
+                if (s.crimson) {
+                    val h = 7.dp.toPx()
+                    translate(0f, (size.height - h) / 2) { inset(0f, 0f, 0f, size.height - h) { drawTicks(percent / 100f) } }
+                } else {
+                    drawEclipseLine(percent / 100f, beadScale = 1.1f, light = s.accentBright)
+                }
+            }
+            return@Column
         }
         Box(
             modifier = Modifier

@@ -50,7 +50,7 @@ If your device ships that service, PULSE just works. If it does not, PULSE tells
 
 This is the headline. **AutoTDP is a closed-loop controller that auto-tunes your CPU and GPU clocks, in real time, to hold a target FPS at the lowest power possible.** Point it at a game, give it a target (e.g. 60), and it does the rest — trimming clocks while frames are smooth, giving them back the instant a scene gets heavy, and learning each game's floor as it goes.
 
-It judges itself by **late frames**, not just the average, remembers what each game needs (PC games inside DroidDeck are remembered one by one), and eases off before the device gets hot enough for Android to throttle it. Frame targets are the ones your screen can really hold: 30, 40, 60 and 120 on a 120 Hz screen.
+It judges itself by **late frames**, not just the average, and remembers what each game needs (PC games inside DroidDeck are remembered one by one). On the Odin 3 family it limits average power rather than short bursts, and lowers that limit when the device gets critically hot. Frame targets are the ones your screen can really hold: 30, 40, 60 and 120 on a 120 Hz screen.
 
 It has an efficiency-to-smoothness bias with three modes, set globally or per game:
 
@@ -152,19 +152,21 @@ Per-game profiles that apply when you open a game and put your settings back whe
 
 <div align="center"><img src="docs/screenshots/tile.png" alt="Quick Settings tile panel" width="640"></div>
 
-### Five themes
+### Six themes
 
-**Signal** (default), **Crimson**, **Cyberpunk**, **Ronin**, and **Ad Astra** — all dark and OLED-friendly, each with its own colours, type, shapes and background. The whole app works with a controller.
+**Signal** (default), **Crimson**, **Cyberpunk**, **Ronin**, **Ad Astra** and **Eclipse** — all dark and OLED-friendly, each with its own colours, type, shapes and background. The whole app works with a controller and with Android's larger text sizes.
 
-<div align="center"><img src="docs/screenshots/themes.png" alt="PULSE's five themes" width="720"></div>
+<div align="center"><img src="docs/screenshots/themes.png" alt="PULSE's six themes" width="720"></div>
 
 <details>
 <summary>What each theme looks like</summary>
 
-- **Signal / Crimson** — a constellation telemetry field, in teal or deep red.
+- **Signal** — a constellation telemetry field in teal.
+- **Crimson** — embers of a dying star: a molten world under a setting red giant. A still picture.
 - **Cyberpunk** — neon magenta and cyan, cut corners and a perspective grid.
 - **Ronin** — ink black and crimson: a lone ronin under a blood moon.
 - **Ad Astra** — a ray-traced black hole over a starfield.
+- **Eclipse** — a ringed world eclipsing its star, near-black for OLED screens. A still picture.
 
 </details>
 
@@ -240,7 +242,7 @@ Requires Android 12+ (`minSdk 31`).
 - **RGB mode** — Off / Battery / Heat / Manual per-stick colour + brightness.
 - **Saved setups** — save / edit / delete / reorder / import / export.
 - **Automation** — reapply-on-boot, sleep-aware switching, Quick Settings tile behaviour.
-- **Theme** — Signal / Crimson / Cyberpunk / Ronin / Ad Astra.
+- **Theme** — Signal / Crimson / Cyberpunk / Ronin / Ad Astra / Eclipse.
 
 </details>
 
@@ -305,7 +307,7 @@ Make sure **Display over other apps** and **Usage access** are both granted, and
 <details>
 <summary><b>A PC game in DroidDeck runs past my frame target, or tears.</b></summary>
 
-DroidDeck 0.7.11 ignores Android's per-app frame cap, so set the game's (or Steam's) own frame limit to your AutoTDP target. Tearing or dark flickering lines come from its zero-copy option: turn it off under Steam Settings, Display, Session Display. Also open the Quick Settings tile's panel only when you're safe: a DroidDeck game keeps running underneath it.
+DroidDeck 0.7.11 ignores Android's per-app frame cap, so set the game's (or Steam's) own frame limit to your AutoTDP target. Tearing or dark flickering lines come from its zero-copy option: turn it off under Steam Settings, Display, Session Display.
 
 </details>
 

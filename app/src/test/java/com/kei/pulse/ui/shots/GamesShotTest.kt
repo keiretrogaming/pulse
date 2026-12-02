@@ -34,4 +34,5 @@ class GamesShotTest {
 
     @Test fun signal() = render("games_signal", PulseThemeId.SIGNAL)
     @Test fun ronin() = render("games_ronin", PulseThemeId.RONIN)
+    @Test fun eclipse() = render("games_eclipse", PulseThemeId.ECLIPSE)
 }

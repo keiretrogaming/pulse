@@ -158,6 +158,10 @@ class ControllerPagesTest {
 
     @Test @Config(qualifiers = NOVA) fun tuneAutoTdpNova() = tuneWalk(autoTdp = true, theme = PulseThemeId.RONIN)
 
+    @Test fun tuneAutoTdpPortalEclipse() = tuneWalk(autoTdp = true, theme = PulseThemeId.ECLIPSE)
+
+    @Test @Config(qualifiers = NOVA) fun tuneAutoTdpNovaEclipse() = tuneWalk(autoTdp = true, theme = PulseThemeId.ECLIPSE)
+
     @Test fun tuneCustomPortal() = tuneWalk(autoTdp = false, tier = PowerTier.CUSTOM)
 
     @Test @Config(qualifiers = NOVA) fun tuneCustomNova() = tuneWalk(autoTdp = false, tier = PowerTier.CUSTOM, theme = PulseThemeId.RONIN)

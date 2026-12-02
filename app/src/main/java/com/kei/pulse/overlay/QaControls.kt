@@ -1,5 +1,8 @@
 package com.kei.pulse.overlay
 
+import com.kei.pulse.ui.v2.drawLimb
+import com.kei.pulse.ui.v2.drawSmallEclipse
+import androidx.compose.ui.graphics.drawscope.Stroke
 import android.provider.Settings
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -52,6 +55,8 @@ import com.kei.pulse.ui.v2.PSegmented
 import com.kei.pulse.ui.v2.PulseSwitch
 import com.kei.pulse.ui.v2.Seg
 import com.kei.pulse.ui.v2.bodyStyle
+import com.kei.pulse.ui.v2.drawStarMark
+import com.kei.pulse.ui.v2.emberRim
 import com.kei.pulse.ui.v2.labelStyle
 import com.kei.pulse.ui.v2.metaStyle
 import com.kei.pulse.ui.v2.numStyle
@@ -123,7 +128,7 @@ internal fun QaFocusRow(focused: Boolean, content: @Composable () -> Unit) {
             }
             .drawWithContent {
                 drawContent()
-                if (focused && s.cardForm != CardForm.GLASS) {
+                if (focused && s.cardForm != CardForm.GLASS && !s.eclipse && !s.crimson) {
                     val l = 8.dp.toPx()
                     val w = 1.6.dp.toPx()
                     drawLine(s.accent, Offset(size.width - l, w / 2), Offset(size.width, w / 2), w)
@@ -135,14 +140,31 @@ internal fun QaFocusRow(focused: Boolean, content: @Composable () -> Unit) {
             .clip(shape)
             .background(
                 if (focused) {
-                    Brush.horizontalGradient(listOf(s.accent.copy(alpha = 0.16f), s.accent.copy(alpha = 0.04f)))
+                    Brush.horizontalGradient(
+                        when {
+                            s.crimson -> listOf(Color(0xFF2A0A06), Color(0xFF160604))
+                            s.eclipse -> listOf(s.accent.copy(alpha = 0.07f), Color.Transparent)
+                            else -> listOf(s.accent.copy(alpha = 0.16f), s.accent.copy(alpha = 0.04f))
+                        },
+                    )
                 } else {
                     Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
                 },
             )
-            .then(if (focused) Modifier.border(1.dp, s.accent.copy(alpha = 0.55f), shape) else Modifier)
+            .then(
+                when {
+                    !focused -> Modifier
+                    s.crimson -> Modifier.emberRim(9.dp, at = .30f)
+                    s.eclipse -> Modifier.border(1.dp, eclipseCursorBorder(), shape)
+                    else -> Modifier.border(1.dp, s.accent.copy(alpha = 0.55f), shape)
+                },
+            )
             .drawBehind {
-                if (focused) {
+                if (focused && s.crimson) {
+                    drawLimb(.30f, size.height * .8f, .8f)
+                } else if (focused && s.eclipse) {
+                    drawEclipseFirstLight()
+                } else if (focused) {
                     val w = 3.dp.toPx()
                     drawRoundRect(color = s.accent, topLeft = Offset(0f, 0f), size = Size(w, size.height), cornerRadius = CornerRadius(w))
                 }
@@ -160,19 +182,34 @@ internal fun QaModeRow(label: String, tagline: String, selected: Boolean, onSele
     val s = LocalPulseStyle.current
     val compact = LocalQaCompact.current
     val nameStyle = bodyStyle(if (compact) 15.sp else 16.sp, if (selected) s.ink else s.ink.copy(alpha = 0.86f), if (selected) FontWeight.SemiBold else FontWeight.Medium)
-    val tagStyle = metaStyle(if (compact) 11.5.sp else 12.sp, if (selected) s.accent else s.inkDim)
+    val tagStyle = metaStyle(if (compact) 11.5.sp else 12.sp, if (!selected) s.inkDim else if (s.crimson) s.accent2 else s.accent)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().clickable { onSelect() },
     ) {
-        Box(
-            modifier = Modifier
-                .size(20.dp)
-                .clip(CircleShape)
-                .border(2.dp, if (selected) s.accent else s.inkFaint, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (selected) Box(Modifier.size(10.dp).clip(CircleShape).background(s.accent))
+        if (s.crimson) {
+            // The picked mode is the star; the others are bare rings.
+            androidx.compose.foundation.Canvas(Modifier.size(22.dp)) { drawStarMark(center, size.minDimension / 2 - 3.5f.dp.toPx(), selected) }
+        } else if (s.eclipse) {
+            // The picked mode is an eclipse; the others are the bare disc.
+            androidx.compose.foundation.Canvas(Modifier.size(22.dp)) {
+                val r = size.minDimension / 2 - 2.5f.dp.toPx()
+                if (selected) {
+                    drawSmallEclipse(center, r, s.accentBright, beadScale = 0.5f, glow = 1.75f)
+                } else {
+                    drawCircle(Color.White.copy(alpha = 0.34f), radius = r, style = Stroke(1.2f.dp.toPx()))
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .border(2.dp, if (selected) s.accent else s.inkFaint, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) Box(Modifier.size(10.dp).clip(CircleShape).background(s.accent))
+            }
         }
         Spacer(Modifier.width(14.dp))
         if (compact) {
@@ -277,7 +314,8 @@ internal fun QaStepperRow(label: String, value: String, caption: String? = null,
             caption?.let { Text(it, style = metaStyle(12.sp)) }
         }
         QaStepButton("−") { onStep(-1) }
-        Text(value, style = numStyle(15.sp, s.accent).copy(fontWeight = FontWeight.SemiBold), modifier = Modifier.padding(horizontal = 12.dp))
+        // Eclipse's numerals are wider: at the Nova's panel width the caption ran into the − button.
+        Text(value, style = numStyle(15.sp, s.accent).copy(fontWeight = FontWeight.SemiBold), modifier = Modifier.padding(horizontal = if (s.eclipse) 8.dp else 12.dp))
         QaStepButton("+") { onStep(1) }
     }
 }

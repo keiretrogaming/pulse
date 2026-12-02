@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -36,6 +37,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,7 +74,15 @@ fun TuneHeader(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         ScreenTitle("Tune", deviceLine, Modifier.padding(end = 20.dp))
-        HeaderChip(onClick = onOpenGames) {
+        HeaderChip(
+            // Crimson's star stands just clear of this chip (its width follows the device's name).
+            modifier = if (s.crimson) {
+                Modifier.onGloballyPositioned { com.kei.pulse.ui.theme.CrimsonStarGap.chipRight = it.boundsInWindow().right }
+            } else {
+                Modifier
+            },
+            onClick = onOpenGames,
+        ) {
             Icon(Icons.Rounded.SportsEsports, null, tint = s.accent, modifier = Modifier.size(18.dp))
             Text("Global profile", style = bodyStyle(14.sp, s.ink, FontWeight.SemiBold))
             Text(
@@ -129,7 +140,7 @@ fun LiveHeroCard(
                     PulseWaveGlyph(s.accent)
                     Text(
                         if (autoTdpOn) "AUTOTDP" else activeTier.label.uppercase(),
-                        style = labelStyle(15.sp, s.accent, 0.2f),
+                        style = if (s.eclipse) labelStyle(16.sp, s.ink, 0.24f).copy(fontWeight = FontWeight.Normal) else labelStyle(15.sp, s.accent, 0.2f),
                         maxLines = 1,
                     )
                     when {
@@ -210,7 +221,7 @@ fun LiveHeroCard(
             values = drawHistory,
             ceiling = maxW,
             tag = draw?.let { "${fmt1(it)} W" },
-            modifier = Modifier.fillMaxWidth().height(74.dp),
+            modifier = Modifier.fillMaxWidth().height(if (s.eclipse) 62.dp else 74.dp),
         )
         Row(Modifier.fillMaxWidth()) {
             Text("Power · 2 min", style = labelStyle(10.sp, s.inkFaint, 0.08f))
@@ -288,8 +299,22 @@ private fun BigMetric(value: String, unit: String, caption: String, big: Boolean
     Column {
         Row(verticalAlignment = Alignment.Bottom) {
             val bigInk = when (s.cardForm) {
-                com.kei.pulse.ui.theme.CardForm.SQUARE, com.kei.pulse.ui.theme.CardForm.GLASS -> s.ink
+                com.kei.pulse.ui.theme.CardForm.SQUARE, com.kei.pulse.ui.theme.CardForm.GLASS, com.kei.pulse.ui.theme.CardForm.EMBER -> s.ink
                 else -> lerp(s.accentBright, s.ink, 0.35f)
+            }
+            if (s.eclipse || s.crimson) {
+                // One baseline for the big number, the small ones and their units; the big one's thin "6" starts well inside its box.
+                Text(
+                    value,
+                    style = numStyle(if (big) 64.sp else 34.sp, if (big) bigInk else s.ink).copy(fontWeight = FontWeight(if (big) 200 else 300)),
+                    maxLines = 1,
+                    modifier = Modifier.alignByBaseline().then(if (big) Modifier.offset(x = (-3).dp) else Modifier.padding(bottom = 9.dp)).fitLine(s),
+                )
+                if (unit.isNotEmpty()) {
+                    Spacer(Modifier.width(4.dp))
+                    Text(unit, style = numStyle(15.sp, s.inkDim).copy(fontWeight = FontWeight.Medium), maxLines = 1, modifier = Modifier.alignByBaseline().fitLine(s))
+                }
+                return@Row
             }
             Text(value, style = numStyle(if (big) 60.sp else 34.sp, if (big) bigInk else s.ink), maxLines = 1)
             if (unit.isNotEmpty()) {
@@ -297,7 +322,12 @@ private fun BigMetric(value: String, unit: String, caption: String, big: Boolean
                 Text(unit, style = numStyle(15.sp, s.inkDim).copy(fontWeight = FontWeight.Medium), modifier = Modifier.padding(bottom = if (big) 12.dp else 6.dp))
             }
         }
-        Text(caption, style = metaStyle(12.5.sp), maxLines = 1)
+        // Past 1.3 its text stops growing and shrinks to its column: "CPU · GPU 58 °C" lost its "°C" in Cyberpunk at 1.5.
+        if (cappedTextScale() < 1f) {
+            FitText(caption, metaStyle(12.5.sp).scaled(cappedTextScale()))
+        } else {
+            Text(caption, style = metaStyle(12.5.sp), maxLines = 1)
+        }
     }
 }
 
@@ -427,7 +457,7 @@ private fun ClusterRow(name: String, count: String, value: String, fraction: Flo
             Spacer(Modifier.width(6.dp))
             Text(count, style = metaStyle(12.5.sp))
             Spacer(Modifier.weight(1f))
-            Text(value, style = numStyle(15.sp).copy(fontWeight = FontWeight.SemiBold))
+            Text(value, style = numStyle(15.sp).copy(fontWeight = FontWeight.SemiBold), modifier = Modifier.fitLine(s))
         }
         StatBar(fraction, marker = marker, secondHue = secondHue)
         Text(caption, style = metaStyle(11.5.sp))
@@ -462,7 +492,8 @@ fun FanCard(
                     mode == FanController.CUSTOM && customHold == false -> "Custom · curve"
                     else -> FanController.labelFor(mode)
                 }
-                Text(title, style = bodyStyle(16.sp, s.ink, FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // Past 1.3 its text stops growing: Ad Astra's "Custom · curve" ended in "…" at 1.5.
+                FitText(title, style = bodyStyle(16.sp, s.ink, FontWeight.SemiBold).scaled(cappedTextScale()), minScale = FIT_MIN_SCALE / systemFontScale(), overflow = TextOverflow.Ellipsis)
                 Text(
                     when {
                         mode == FanController.CUSTOM && customHold == false && bias < 0 -> "Quieter $bias"

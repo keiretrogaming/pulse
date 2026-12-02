@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -58,12 +60,20 @@ import com.kei.pulse.ui.theme.CardForm
 import com.kei.pulse.ui.theme.LabelMark
 import com.kei.pulse.ui.theme.LocalPulseStyle
 import com.kei.pulse.ui.theme.PulseStyle
+import com.kei.pulse.ui.v2.FitText
+import com.kei.pulse.ui.v2.Unlit
+import com.kei.pulse.ui.v2.drawStarMark
+import com.kei.pulse.ui.v2.emberRim
+import com.kei.pulse.ui.v2.shrinkToFit
+import com.kei.pulse.ui.v2.systemFontScale
+import com.kei.pulse.ui.v2.fitLine
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.StateFlow
 
 // The 2.0 in-game overlay. One data layout per preset (Compact bar, Detailed and Full panels) inside a
 // frame each theme draws its own way: Signal/Crimson rim-lit, Cyberpunk chamfered with hazard stripes and
-// segmented bars, Ronin a square table under a crimson bar, Ad Astra smoked glass with "+" crosshairs.
+// segmented bars, Ronin a square table under a crimson bar, Ad Astra smoked glass with "+" crosshairs, Eclipse black
+// with a star breaking over its corner (EclipseOverlay.kt).
 // Every item toggle, the drag / layout / lock controls and the thermal pill behave as before.
 
 @Composable
@@ -89,10 +99,14 @@ fun OverlayBody(
     onToggleLock: () -> Unit = {},
 ) {
     val opacity = (config.opacityPercent / 100f).coerceIn(0.4f, 1f)
-    if (config.preset == OverlayPreset.COMPACT) {
-        DockedBar(stats, config, opacity, onCyclePreset, onToggleLock)
-    } else {
-        FloatingPanel(stats, config, opacity, onDrag, onCyclePreset, onToggleLock)
+    // Its text follows Android's size up to 1.3: past that its fixed slots overflowed ("°C" pushed out, "1100 MHz" cut;
+    // 1.5 on the Odin 3). The overlay has its own Size setting for a bigger panel.
+    com.kei.pulse.ui.v2.CappedTextScale {
+        if (config.preset == OverlayPreset.COMPACT) {
+            DockedBar(stats, config, opacity, onCyclePreset, onToggleLock)
+        } else {
+            FloatingPanel(stats, config, opacity, onDrag, onCyclePreset, onToggleLock)
+        }
     }
 }
 
@@ -103,17 +117,33 @@ private fun PulseStyle.osdShape() = when (cardForm) {
     CardForm.CHAMFER -> androidx.compose.foundation.shape.CutCornerShape(topStart = 12.dp, bottomEnd = 12.dp)
     CardForm.SQUARE -> RoundedCornerShape(2.dp)
     CardForm.GLASS -> RoundedCornerShape(6.dp)
+    CardForm.VOID -> RoundedCornerShape(OSD_ECLIPSE_CORNER)
+    CardForm.EMBER -> RoundedCornerShape(OSD_EMBER_CORNER)
 }
 
-private fun PulseStyle.osdFill(): Brush = Brush.verticalGradient(
-    listOf(lerp(cardTop, Color.Black, 0.15f).copy(alpha = 0.92f), lerp(cardBottom, Color.Black, 0.25f).copy(alpha = 0.94f)),
-)
+private val OSD_ECLIPSE_CORNER = 26.dp
+private val OSD_EMBER_CORNER = 14.dp
+
+/** The overlay's long one-liners (caps, footer, fps facts) at Android's largest font and their widest values. */
+internal const val OSD_LINE_MIN_SCALE = 0.45f
+
+private fun PulseStyle.osdFill(): Brush = if (crimson) {
+    Brush.verticalGradient(listOf(CrimsonPanelTop, CrimsonPanelBottom))
+} else if (eclipse) {
+    Brush.linearGradient(listOf(Color.Black.copy(alpha = 0.955f), Color.Black.copy(alpha = 0.935f)))
+} else {
+    Brush.verticalGradient(
+        listOf(lerp(cardTop, Color.Black, 0.15f).copy(alpha = 0.92f), lerp(cardBottom, Color.Black, 0.25f).copy(alpha = 0.94f)),
+    )
+}
 
 private fun PulseStyle.osdBorder(): Brush = when (cardForm) {
     CardForm.ROUNDED -> Brush.linearGradient(listOf(accentBright.copy(alpha = 0.55f), accent.copy(alpha = 0.22f), hairline))
     CardForm.CHAMFER -> Brush.linearGradient(listOf(accent2.copy(alpha = 0.9f), accent.copy(alpha = 0.85f), accent.copy(alpha = 0.6f)))
     CardForm.SQUARE -> Brush.linearGradient(listOf(Color.White.copy(alpha = 0.10f), Color.White.copy(alpha = 0.10f)))
     CardForm.GLASS -> Brush.linearGradient(listOf(hairline, hairline))
+    CardForm.EMBER -> Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
+    CardForm.VOID -> Brush.linearGradient(listOf(Color.White.copy(alpha = 0.13f), Color.White.copy(alpha = 0.07f)))
 }
 
 /** Theme trim drawn on top of a panel: the accent edge (Signal/Crimson), the crimson bar (Ronin), the hazard
@@ -151,6 +181,7 @@ private fun DrawScope.drawOsdTrim(s: PulseStyle) {
             plus(0f, 0f)
             plus(size.width, size.height)
         }
+        CardForm.EMBER, CardForm.VOID -> Unit // the lit edge is its own modifier (cached): see osdFrame
     }
 }
 
@@ -158,6 +189,7 @@ private fun DrawScope.drawOsdTrim(s: PulseStyle) {
 private fun Modifier.osdFrame(s: PulseStyle): Modifier {
     val shape = s.osdShape()
     return this
+        .then(if (s.eclipse) Modifier.eclipseEdge(OSD_ECLIPSE_CORNER) else if (s.crimson) Modifier.emberRim(OSD_EMBER_CORNER) else Modifier)
         .drawWithContent {
             drawContent()
             drawOsdTrim(s)
@@ -166,6 +198,13 @@ private fun Modifier.osdFrame(s: PulseStyle): Modifier {
         .background(s.osdFill())
         .border(1.dp, s.osdBorder(), shape)
 }
+
+/**
+ * The panel's [room] inside its window and its opacity. An opacity under 100 % draws into a layer exactly as big as what
+ * it wraps, so Eclipse's wraps the room too: its star shines into it and was cut off square. Other themes as before.
+ */
+private fun Modifier.fadedPanel(s: PulseStyle, opacity: Float, room: PaddingValues): Modifier =
+    if (s.eclipse) alpha(opacity).padding(room) else padding(room).alpha(opacity)
 
 /** Detailed / Full: a fixed-width panel (no jitter as numbers change), draggable while unlocked. */
 @Composable
@@ -186,8 +225,8 @@ private fun FloatingPanel(
     CompositionLocalProvider(LocalDensity provides Density(base.density * scale, base.fontScale)) {
         Box(
             modifier = Modifier
-                .padding(6.dp)
-                .alpha(opacity)
+                .shrinkToFit()
+                .fadedPanel(s, opacity, PaddingValues(6.dp))
                 .then(
                     if (!config.locked) {
                         Modifier.pointerInput(config.locked) {
@@ -205,9 +244,10 @@ private fun FloatingPanel(
                 modifier = Modifier
                     .width(if (full) 300.dp else 264.dp)
                     .osdFrame(s)
-                    .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
+                    .then(if (s.crimson && crimsonPictureShown(config.elements)) Modifier.crimsonPicture() else Modifier)
+                    .padding(horizontal = if (s.eclipse || s.crimson) 16.dp else 14.dp, vertical = if (s.eclipse) 14.dp else 12.dp),
                 // Full is tighter: with every item on it has to fit a 468 dp tall handheld screen (Odin 3, Portal).
-                verticalArrangement = Arrangement.spacedBy(if (full) 6.dp else 8.dp),
+                verticalArrangement = Arrangement.spacedBy(if (full && !s.eclipse && !s.crimson) 6.dp else 8.dp),
             ) {
                 if (!config.locked) UnlockedControls(onCyclePreset, onToggleLock)
                 if (full) FullPanel(stats, config.elements) else DetailedPanel(stats, config.elements)
@@ -233,14 +273,17 @@ private fun DockedBar(
     val s = LocalPulseStyle.current
     val t = stats.telemetry
     val els = config.elements
-    Box(Modifier.fillMaxWidth().padding(top = 6.dp), contentAlignment = Alignment.TopCenter) {
+    // Eclipse's light needs the same room on every side; the pill stays where it was.
+    val room = if (s.eclipse) PaddingValues(horizontal = 8.dp, vertical = 6.dp) else PaddingValues(top = 6.dp)
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
         Row(
             modifier = Modifier
-                .alpha(opacity)
+                .shrinkToFit()
+                .fadedPanel(s, opacity, room)
                 .osdFrame(s)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = if (s.eclipse) 16.dp else 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (s.eclipse) 8.dp else 10.dp),
         ) {
             var first = true
             @Composable
@@ -250,6 +293,8 @@ private fun DockedBar(
             }
             if (OverlayElement.FPS in els) {
                 sep()
+                if (s.eclipse) EclipseRing(stats.fps?.fps, stats.autoTdp?.targetFps, Modifier.size(22.dp), mini = true)
+                if (s.crimson) Canvas(Modifier.size(16.dp)) { drawStarMark(center, 5.5f.dp.toPx(), true) }
                 Row(
                     verticalAlignment = Alignment.Bottom,
                     modifier = if (s.cardForm == CardForm.ROUNDED) {
@@ -264,7 +309,7 @@ private fun DockedBar(
                 ) {
                     Num(fpsText(stats.fps?.fps), 19.sp, s.ink, Modifier.widthIn(min = 30.dp), TextAlign.End)
                     Spacer(Modifier.width(4.dp))
-                    Text("FPS", style = osdLabel(9.sp, s.accent), modifier = Modifier.padding(bottom = 3.dp))
+                    Text("FPS", style = osdLabel(9.sp, if (s.eclipse) s.inkDim else if (s.crimson) s.accent2 else s.accent), modifier = Modifier.padding(bottom = 3.dp).fitLine(s))
                 }
             }
             if (els.any(OverlayElement.GPU_LOAD, OverlayElement.GPU_TEMP)) {
@@ -303,6 +348,8 @@ private fun Separator() {
         CardForm.CHAMFER -> Text("//", style = osdMeta(13.sp, s.accent.copy(alpha = 0.7f)))
         CardForm.SQUARE -> Text("/", style = osdLabel(13.sp, s.accent).copy(fontWeight = FontWeight.Bold))
         CardForm.GLASS -> Text("+", style = osdMeta(13.sp, s.accent2.copy(alpha = 0.7f)))
+        CardForm.EMBER -> Box(Modifier.size(width = 1.dp, height = 14.dp).background(Unlit.copy(alpha = 0.28f)))
+        CardForm.VOID -> Box(Modifier.size(3.dp).background(Color.White.copy(alpha = 0.38f), CircleShape))
     }
 }
 
@@ -310,7 +357,7 @@ private fun Separator() {
 private fun InlineGroup(label: String, load: String?, temp: Int?) {
     val s = LocalPulseStyle.current
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-        Text(label, style = osdLabel(10.sp, s.inkDim))
+        Text(label, style = osdLabel(10.sp, s.inkDim), modifier = Modifier.fitLine(s))
         load?.let { Num(it, 14.sp, s.ink, Modifier.widthIn(min = 34.dp), TextAlign.End) }
         temp?.let { TempValue(it, 14.sp, Modifier.widthIn(min = 28.dp), Alignment.CenterStart) }
     }
@@ -323,13 +370,25 @@ private fun Set<OverlayElement>.any(vararg e: OverlayElement): Boolean = e.any {
 @Composable
 private fun DetailedPanel(stats: OverlayStats, els: Set<OverlayElement>) {
     val s = LocalPulseStyle.current
+    if (s.crimson) {
+        CrimsonHead(stats, els, full = false)
+        MetricRows(stats, els, s)
+        CrimsonFoot(stats, els, showTimer = OverlayElement.SESSION_TIMER in els, caps = false)
+        return
+    }
+    if (s.eclipse) {
+        EclipseHead(stats, els, full = false)
+        MetricRows(stats, els, s)
+        EclipseTitleCard(stats, els, showTimer = OverlayElement.SESSION_TIMER in els)
+        return
+    }
     if (s.cardForm == CardForm.CHAMFER) {
         Text("// PULSE_OSD", style = osdLabel(9.5.sp, s.accent))
     }
     if (els.any(OverlayElement.FPS, OverlayElement.FPS_TREND)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (OverlayElement.FPS in els) {
-                BigFps(stats.fps?.fps, 44.sp)
+                BigFps(stats.fps?.fps, 44.sp / systemFontScale())
                 Spacer(Modifier.width(10.dp))
             }
             Column(Modifier.weight(1f).testTag("osd-fps-stats")) {
@@ -345,7 +404,7 @@ private fun DetailedPanel(stats: OverlayStats, els: Set<OverlayElement>) {
             if (OverlayElement.FPS_TREND in els) {
                 stats.fps?.recentFps?.let {
                     Spacer(Modifier.width(8.dp))
-                    Sparkline(it, s, Modifier.size(width = 64.dp, height = 24.dp).testTag("osd-fps-trace"))
+                    Sparkline(it, s, Modifier.size(width = 64.dp / systemFontScale(), height = 24.dp).testTag("osd-fps-trace"))
                 }
             }
         }
@@ -380,6 +439,24 @@ private fun FpsStatLine(label: String, value: String, s: PulseStyle) {
 private fun FullPanel(stats: OverlayStats, els: Set<OverlayElement>) {
     val s = LocalPulseStyle.current
     val t = stats.telemetry
+    if (s.crimson) {
+        CrimsonHead(stats, els, full = true)
+        MetricRows(stats, els, s)
+        if (OverlayElement.CORE_BARS in els && t.cpuCoreLoadsPercent.isNotEmpty()) CrimsonCores(t.cpuCoreLoadsPercent)
+        if (OverlayElement.AUTOTDP in els) stats.autoTdp?.note?.let { NotePill(it, if (it.startsWith("COOLING")) s.hot else s.warn) }
+        CrimsonFoot(stats, els, showTimer = OverlayElement.SESSION_TIMER in els, caps = true)
+        return
+    }
+    if (s.eclipse) {
+        EclipseHead(stats, els, full = true)
+        MetricRows(stats, els, s)
+        if (OverlayElement.CORE_BARS in els && t.cpuCoreLoadsPercent.isNotEmpty()) EclipseCores(t.cpuCoreLoadsPercent)
+        if (OverlayElement.AUTOTDP in els) {
+            stats.autoTdp?.note?.let { NotePill(it, if (it.startsWith("COOLING")) s.hot else s.warn) }
+        }
+        EclipseTitleCard(stats, els, showTimer = OverlayElement.SESSION_TIMER in els, caps = true)
+        return
+    }
     if (els.any(OverlayElement.SOC_NAME, OverlayElement.SESSION_TIMER)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (OverlayElement.SOC_NAME in els) {
@@ -412,10 +489,10 @@ private fun FullPanel(stats: OverlayStats, els: Set<OverlayElement>) {
             Column {
                 Text(fpsTag(s), style = osdLabel(10.5.sp, s.accent))
                 if (OverlayElement.FPS_TREND in els) {
-                    Text(
+                    FitText(
                         "avg ${fmt1(stats.fps?.avgFps)} · low ${fpsText(stats.fps?.onePercentLowFps)} · ${fmt1(stats.fps?.frameTimeMs)} ms",
                         style = osdMeta(11.sp, s.inkDim),
-                        maxLines = 1,
+                        minScale = OSD_LINE_MIN_SCALE,
                     )
                 }
             }
@@ -510,21 +587,40 @@ private fun MetricRow(
     temp: Int?,
     showTemp: Boolean,
 ) {
+    val fs = systemFontScale()
     RowFrame(label, s, ruled) {
         if (showLoad) {
-            Num("${pct(load)}%", 13.5.sp, s.ink, Modifier.width(40.dp))
-            if (!ruled) {
-                LoadBar(load, s, Modifier.width(if (s.cardForm == CardForm.CHAMFER) 54.dp else 40.dp).height(if (s.cardForm == CardForm.CHAMFER) 8.dp else 4.dp))
+            Num("${pct(load)}%", 13.5.sp, s.ink, if (s.eclipse || s.crimson) Modifier.width(40.dp * fs) else Modifier.widthIn(min = 40.dp * fs))
+            if (s.crimson) {
+                CrimsonTicks(load, Modifier.weight(1f).padding(start = 2.dp, end = 10.dp).height(7.dp))
+            } else if (s.eclipse) {
+                EclipseBar(load, Modifier.weight(1f).height(12.dp).padding(start = 4.dp, end = 6.dp))
+            } else if (!ruled) {
+                val barWidth = if (s.cardForm == CardForm.CHAMFER) 54.dp else 40.dp
+                // A large font needs the room: the bar takes what is left (up to its usual width), or goes.
+                LoadBar(load, s, (if (fs > 1.02f) Modifier.weight(1f).widthIn(max = barWidth) else Modifier.width(barWidth)).height(if (s.cardForm == CardForm.CHAMFER) 8.dp else 4.dp))
             }
         }
-        Spacer(Modifier.weight(1f))
-        clock?.let { Text(it, style = osdMeta(12.sp, s.inkDim), maxLines = 1) }
+        // Eclipse's line fills the row, so its clock and temperature sit in fixed slots: the line must not change length.
+        val slots = (s.eclipse || s.crimson) && showLoad
+        val barFills = showLoad && !ruled && fs > 1.02f
+        if (!slots && !barFills) Spacer(Modifier.weight(1f))
+        clock?.let {
+            Text(
+                it,
+                style = osdMeta(if (s.eclipse || s.crimson) 11.sp else 12.sp, s.inkDim),
+                maxLines = 1,
+                textAlign = if (slots) TextAlign.End else null,
+                modifier = if (slots) Modifier.width(57.dp * (1f + (fs - 1f) * 0.55f)) else Modifier,
+            )
+        }
         if (showTemp) {
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(if (slots) 5.dp else 8.dp))
+            val slot = if (slots) Modifier.width(40.dp * fs) else Modifier.widthIn(min = 30.dp)
             if (temp != null) {
-                TempValue(temp, 13.5.sp, Modifier.widthIn(min = 30.dp), Alignment.CenterEnd)
+                TempValue(temp, 13.5.sp, slot, Alignment.CenterEnd)
             } else {
-                Num("—", 13.5.sp, s.inkDim, Modifier.widthIn(min = 30.dp), TextAlign.End)
+                Num("—", 13.5.sp, s.inkDim, slot, TextAlign.End)
             }
         }
     }
@@ -550,7 +646,7 @@ private fun RowFrame(label: String, s: PulseStyle, ruled: Boolean, content: @Com
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, style = osdLabel(10.sp, s.inkDim), modifier = Modifier.width(if (s.cardForm == CardForm.GLASS) 44.dp else 40.dp), maxLines = 1)
+        Text(label, style = osdLabel(10.sp, s.inkDim), modifier = Modifier.width((if (s.cardForm == CardForm.GLASS) 44.dp else 40.dp) * (1f + (systemFontScale() - 1f) * 0.35f)).fitLine(s), maxLines = 1)
         content()
     }
 }
@@ -559,6 +655,7 @@ private fun RowFrame(label: String, s: PulseStyle, ruled: Boolean, content: @Com
 private fun LoadBar(load: Int?, s: PulseStyle, modifier: Modifier) {
     val f = ((load ?: 0) / 100f).coerceIn(0f, 1f)
     Canvas(modifier) {
+        if (size.width < 12.dp.toPx()) return@Canvas
         if (s.cardForm == CardForm.CHAMFER) {
             val n = 8
             val gap = 2.dp.toPx()
@@ -599,7 +696,7 @@ private fun FooterStrip(stats: OverlayStats, els: Set<OverlayElement>, s: PulseS
         else -> null
     }
     if (text == null && !showTimer) return
-    val boxed = s.cardForm == CardForm.ROUNDED || s.cardForm == CardForm.CHAMFER
+    val boxed = s.soft || s.cardForm == CardForm.CHAMFER
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -631,7 +728,7 @@ private fun FooterStrip(stats: OverlayStats, els: Set<OverlayElement>, s: PulseS
             if (s.cardForm == CardForm.CHAMFER) {
                 Box(Modifier.size(6.dp).background(s.good))
                 Spacer(Modifier.width(7.dp))
-            } else if (s.cardForm == CardForm.ROUNDED) {
+            } else if (s.soft) {
                 Text("⌇", style = osdLabel(11.sp, s.accent))
                 Spacer(Modifier.width(6.dp))
             }
@@ -639,7 +736,7 @@ private fun FooterStrip(stats: OverlayStats, els: Set<OverlayElement>, s: PulseS
                 CardForm.CHAMFER -> s.accent2
                 CardForm.SQUARE -> s.ink
                 CardForm.GLASS -> s.ink
-                CardForm.ROUNDED -> s.accent
+                CardForm.ROUNDED, CardForm.VOID, CardForm.EMBER -> s.accent
             }
             val a2 = stats.autoTdp
             if (s.cardForm == CardForm.GLASS && a2 != null) {
@@ -652,7 +749,7 @@ private fun FooterStrip(stats: OverlayStats, els: Set<OverlayElement>, s: PulseS
                     modifier = Modifier.weight(1f),
                 )
             } else {
-                Text(text, style = osdLabel(10.sp, tone), maxLines = 1, modifier = Modifier.weight(1f))
+                FitText(text, style = osdLabel(10.sp, tone), modifier = Modifier.weight(1f), minScale = OSD_LINE_MIN_SCALE)
             }
         } else {
             Spacer(Modifier.weight(1f))
@@ -666,11 +763,11 @@ private fun FooterStrip(stats: OverlayStats, els: Set<OverlayElement>, s: PulseS
 private fun CapsLine(a: AutoTdpReadout, s: PulseStyle) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("CAPS", style = osdLabel(9.sp, s.inkDim))
-        Text(
+        FitText(
             "CPU ${a.cpuClusters.joinToString(" ") { "${it.capPercent}%" }}" + (a.gpuCapPercent?.let { " · GPU $it%" } ?: ""),
             style = osdMeta(11.sp, if ((a.cpuClusters.minOfOrNull { it.capPercent } ?: 100) < 100) s.good else s.ink),
-            maxLines = 1,
             modifier = Modifier.weight(1f),
+            minScale = OSD_LINE_MIN_SCALE,
         )
         if (a.primeParked) Text("PARK", style = osdLabel(9.sp, s.good))
         Text(if (a.learned) "LRN ✓" else "LRN ${a.learningPercent}%", style = osdLabel(9.sp, s.inkDim))
@@ -681,7 +778,7 @@ private fun CapsLine(a: AutoTdpReadout, s: PulseStyle) {
 private fun NotePill(text: String, color: Color) {
     val s = LocalPulseStyle.current
     val cyber = s.cardForm == CardForm.CHAMFER
-    val shape = if (cyber) androidx.compose.foundation.shape.CutCornerShape(topStart = 6.dp, bottomEnd = 6.dp) else RoundedCornerShape(if (s.cardForm == CardForm.ROUNDED) 10.dp else 3.dp)
+    val shape = if (cyber) androidx.compose.foundation.shape.CutCornerShape(topStart = 6.dp, bottomEnd = 6.dp) else RoundedCornerShape(if (s.soft) 10.dp else 3.dp)
     Row(
         modifier = Modifier
             .clip(shape)
@@ -691,7 +788,15 @@ private fun NotePill(text: String, color: Color) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text("⚠", style = osdLabel(10.sp, if (cyber) Color.Black else color))
+        if (s.eclipse) {
+            Canvas(Modifier.size(10.dp)) {
+                val r = size.minDimension / 2 - 1.dp.toPx()
+                drawCircle(color, radius = r, style = Stroke(1.2f.dp.toPx()))
+                drawCircle(color, radius = 1.8f.dp.toPx(), center = Offset(center.x + r * 0.707f, center.y - r * 0.707f))
+            }
+        } else {
+            Text("⚠", style = osdLabel(10.sp, if (cyber) Color.Black else color))
+        }
         Text(
             text,
             style = if (s.cardForm == CardForm.GLASS) osdMeta(11.5.sp, color) else osdLabel(9.5.sp, if (cyber) Color.Black else color),
@@ -704,34 +809,37 @@ private fun NotePill(text: String, color: Color) {
 private fun UnlockedControls(onCyclePreset: () -> Unit, onToggleLock: () -> Unit, includeDrag: Boolean = true) {
     val s = LocalPulseStyle.current
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (includeDrag) Text("✥ DRAG", style = osdLabel(9.sp, s.inkDim))
-        ControlChip("⤢ LAYOUT", onCyclePreset)
-        ControlChip("🔒 LOCK", onToggleLock)
+        if (includeDrag) Text(if (s.eclipse) "DRAG" else "✥ DRAG", style = osdLabel(9.sp, s.inkDim))
+        ControlChip(if (s.eclipse) "LAYOUT" else "⤢ LAYOUT", onCyclePreset)
+        ControlChip(if (s.eclipse) "LOCK" else "🔒 LOCK", onToggleLock)
     }
 }
 
 @Composable
 private fun ControlChip(text: String, onClick: () -> Unit) {
     val s = LocalPulseStyle.current
+    val shape = RoundedCornerShape(if (s.eclipse) 99.dp else 4.dp)
     Text(
         text,
         style = osdLabel(9.sp, s.accent),
         modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
-            .border(1.dp, s.accent.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
+            .clip(shape)
+            .border(1.dp, s.accent.copy(alpha = 0.5f), shape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 3.dp),
+            .padding(horizontal = if (s.eclipse) 9.dp else 6.dp, vertical = 3.dp),
     )
 }
 
 @Composable
-private fun Divider(s: PulseStyle) {
+internal fun Divider(s: PulseStyle) {
     Box(
         Modifier
             .fillMaxWidth()
             .height(1.dp)
             .background(
-                if (s.cardForm == CardForm.ROUNDED) {
+                if (s.eclipse) {
+                    Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0.30f), Color.White.copy(alpha = 0.04f)))
+                } else if (s.cardForm == CardForm.ROUNDED) {
                     Brush.horizontalGradient(listOf(s.accent.copy(alpha = 0.35f), Color.Transparent))
                 } else {
                     Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0.08f), Color.White.copy(alpha = 0.08f)))
@@ -767,8 +875,10 @@ private fun TempValue(tempC: Int, size: TextUnit, modifier: Modifier, align: Ali
     val tone = tempTone(tempC, s)
     Box(modifier, contentAlignment = align) {
         Row(verticalAlignment = Alignment.Bottom) {
-            Num("$tempC", size, tone)
-            Text("°C", style = osdMeta(size * 0.72f, tone), maxLines = 1, modifier = Modifier.padding(start = 1.dp, bottom = 1.dp))
+            // Eclipse: on the number's baseline, at any overlay size.
+            val level = if (s.eclipse || s.crimson) Modifier.alignByBaseline() else Modifier
+            Num("$tempC", size, tone, level)
+            Text("°C", style = osdMeta(size * 0.72f, tone), maxLines = 1, modifier = level.padding(start = 1.dp, bottom = 1.dp))
         }
     }
 }
@@ -785,8 +895,8 @@ private fun Num(text: String, size: TextUnit, color: Color, modifier: Modifier =
     }
     Text(
         text,
-        style = TextStyle(fontFamily = family, fontWeight = FontWeight.SemiBold, fontSize = size, color = color),
-        modifier = modifier,
+        style = TextStyle(fontFamily = family, fontWeight = if (s.eclipse) FontWeight.Medium else FontWeight.SemiBold, fontSize = size, color = color),
+        modifier = modifier.fitLine(s),
         textAlign = align,
         maxLines = 1,
     )
@@ -854,7 +964,7 @@ private fun CoreBars(values: List<Int>, s: PulseStyle, modifier: Modifier) {
                     Brush.verticalGradient(if (v > 75) listOf(Color(0xFFFFE3B8), s.warn) else listOf(s.accent, s.accent.copy(alpha = 0.35f)), startY = size.height - h, endY = size.height),
                     Offset(x, size.height - h), Size(barW, h), CornerRadius(2.dp.toPx()),
                 )
-                CardForm.ROUNDED -> drawRoundRect(
+                CardForm.ROUNDED, CardForm.VOID, CardForm.EMBER -> drawRoundRect(
                     Brush.verticalGradient(listOf(lerp(s.accent, s.accentBright, f), s.accentDeep), startY = size.height - h, endY = size.height),
                     Offset(x, size.height - h), Size(barW, h), CornerRadius(2.dp.toPx()),
                 )
@@ -866,21 +976,21 @@ private fun CoreBars(values: List<Int>, s: PulseStyle, modifier: Modifier) {
 // ── Type ───────────────────────────────────────────────────────────────────────────────────────────────────
 
 @Composable
-private fun osdLabel(size: TextUnit, color: Color): TextStyle {
+internal fun osdLabel(size: TextUnit, color: Color): TextStyle {
     val s = LocalPulseStyle.current
     val family = if (s.cardForm == CardForm.CHAMFER) s.meta else s.label
     val wide = s.label == com.kei.pulse.ui.theme.Michroma
     return TextStyle(
         fontFamily = family,
-        fontWeight = FontWeight.Bold,
+        fontWeight = s.labelWeight,
         fontSize = if (wide) size * 0.8f else size,
         color = color,
-        letterSpacing = (if (wide) 0.12f else 0.14f).em,
+        letterSpacing = (if (s.eclipse) 0.20f else if (wide) 0.12f else 0.14f).em,
     )
 }
 
 @Composable
-private fun osdMeta(size: TextUnit, color: Color): TextStyle {
+internal fun osdMeta(size: TextUnit, color: Color): TextStyle {
     val s = LocalPulseStyle.current
     return TextStyle(fontFamily = s.meta, fontWeight = FontWeight.Medium, fontSize = size, color = color)
 }
@@ -894,9 +1004,9 @@ private fun fpsTag(s: PulseStyle): String = when (s.labelMark) {
 
 private fun num(v: Int?): String = v?.toString() ?: "—"
 private fun pct(v: Int?): String = v?.toString() ?: "—"
-private fun fmt1(v: Float?): String = v?.let { String.format(java.util.Locale.US, "%.1f", it) } ?: "—"
+internal fun fmt1(v: Float?): String = v?.let { String.format(java.util.Locale.US, "%.1f", it) } ?: "—"
 private fun ghz(mhz: Int?): String = mhz?.let { String.format(java.util.Locale.US, "%.2f", it / 1000f) } ?: "—"
-private fun fpsText(fps: Float?): String = fps?.takeIf { it > 0f }?.roundToInt()?.toString() ?: "—"
+internal fun fpsText(fps: Float?): String = fps?.takeIf { it > 0f }?.roundToInt()?.toString() ?: "—"
 
 /** Battery time-left: "2 h 14 m" / "47 m", or "—" when not estimable (charging, idle draw, unknown capacity). */
 private fun leftText(minutes: Int?): String {
@@ -923,13 +1033,13 @@ private fun isThrottling(t: TelemetrySnapshot): Boolean =
     (t.cpuTempC ?: 0) >= THROTTLE_TEMP_C || (t.gpuTempC ?: 0) >= THROTTLE_TEMP_C
 
 /** Temperatures read in the accent until warm, amber from 75 °C, red from the 85 °C trip. */
-private fun tempTone(c: Int, s: PulseStyle): Color = when {
+internal fun tempTone(c: Int, s: PulseStyle): Color = when {
     c >= THROTTLE_TEMP_C -> s.hot
     c >= 75 -> s.warn
-    else -> if (s.cardForm == CardForm.SQUARE) s.ink else s.accent
+    else -> if (s.cardForm == CardForm.SQUARE || s.crimson) s.ink else s.accent
 }
 
-private fun formatTimer(ms: Long): String {
+internal fun formatTimer(ms: Long): String {
     val s = ms / 1000
     val h = s / 3600
     val m = (s % 3600) / 60

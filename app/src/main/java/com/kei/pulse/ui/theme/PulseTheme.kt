@@ -72,10 +72,10 @@ private fun paletteFor(themeId: PulseThemeId): PulsePalette = when (themeId) {
     )
     // Crimson 2.0 — Project Ronin's reds (#FF2E3A family) on warm blood-black, amber warnings.
     PulseThemeId.CRIMSON -> PulsePalette(
-        void = Color(0xFF0B0405), deep = Color(0xFF140708), surface = Color(0xFF1B090B),
-        surfaceHi = Color(0xFF291012), surfaceHi2 = Color(0xFF351719), line = Color(0xFF37191B),
-        primary = Color(0xFFFF2E3A), primaryDeep = Color(0xFF4A0D12),
-        secondary = Color(0xFFFF8A92), tertiary = Color(0xFFF2A93B), tertiaryDeep = Color(0xFF3A2507),
+        void = Color(0xFF040101), deep = Color(0xFF080202), surface = Color(0xFF0E0404),
+        surfaceHi = Color(0xFF180807), surfaceHi2 = Color(0xFF220C0A), line = Color(0xFF33150F),
+        primary = Color(0xFFF2452A), primaryDeep = Color(0xFF4A0F0A),
+        secondary = Color(0xFFFFA75E), tertiary = Color(0xFFF2A93B), tertiaryDeep = Color(0xFF3A2507),
         ink = Color(0xFFF5E7E8), inkDim = Color(0xFFB89EA0), inkFaint = Color(0xFF8C7174), onAccent = Color(0xFF1A0507),
     )
     // Cyberpunk 2.0 — magenta-led neon with a cyan second hue on violet-black.
@@ -104,6 +104,13 @@ private fun paletteFor(themeId: PulseThemeId): PulsePalette = when (themeId) {
         secondary = Color(0xFF8C9EFF), tertiary = Color(0xFFFF8F00), tertiaryDeep = Color(0xFF2E1500),
         ink = Color(0xFFE6F6FF), inkDim = Color(0xFF8B93B8), inkFaint = Color(0xFF4D5273),
         onAccent = Color(0xFF04060A),
+    )
+    PulseThemeId.ECLIPSE -> PulsePalette(
+        void = Color.Black, deep = Color.Black, surface = Color.Black,
+        surfaceHi = Color(0xFF0B0B0C), surfaceHi2 = Color(0xFF131315), line = Color(0xFF2A2A2D),
+        primary = Color(0xFFF6F1E8), primaryDeep = Color(0xFF1B1A18),
+        secondary = Color(0xFF9CC8FF), tertiary = Color(0xFFFFC267), tertiaryDeep = Color(0xFF3A2507),
+        ink = Color(0xFFF5F5F4), inkDim = Color(0xFFA3A5AA), inkFaint = Color(0xFF777A80), onAccent = Color.Black,
     )
 }
 

@@ -357,7 +357,7 @@ private fun Headline(text: String, color: Color = LocalPulseStyle.current.ink) {
     val s = LocalPulseStyle.current
     Text(
         if (s.capsTitles) text.uppercase() else text,
-        style = numStyle(19.sp, color).copy(fontFamily = s.title, fontWeight = FontWeight.Bold, lineHeight = 23.sp),
+        style = numStyle(19.sp, color).copy(fontFamily = s.title, fontWeight = s.titleWeight, lineHeight = 23.sp),
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier.padding(top = 8.dp),
@@ -444,6 +444,20 @@ private fun HealthBar(b: DeviceSpecs.Battery, modifier: Modifier = Modifier) {
     val s = LocalPulseStyle.current
     val f = (b.percent / 100f).coerceIn(0f, 1f)
     val color = s.healthColor(b.health)
+    if (s.crimson) {
+        // Crimson's ticks, the worn share in its hot red (its warning amber is too near the lit ticks).
+        Canvas(modifier.fillMaxWidth().height(9.dp)) { drawTicks(f, litColor = { color }, unlitColor = s.hot) }
+        return
+    }
+    if (s.eclipse) {
+        // Eclipse's line, the worn end in the warning colour.
+        Canvas(modifier.fillMaxWidth().height(9.dp)) {
+            drawEclipseLine(f, beadScale = 0.72f, light = color)
+            val worn = size.width * f + 5.dp.toPx()
+            if (worn < size.width) drawLine(s.warn, Offset(worn, size.height / 2), Offset(size.width, size.height / 2), 1.6.dp.toPx())
+        }
+        return
+    }
     Canvas(modifier.fillMaxWidth().height(9.dp)) {
         val r = CornerRadius(2.dp.toPx())
         drawRoundRect(s.track, cornerRadius = r)
@@ -745,7 +759,7 @@ private fun SpecSheet(report: DeviceSpecs.Report?, state: DevicePageState, onClo
             Spacer(Modifier.width(16.dp))
             Text(
                 if (s.capsTitles) "SPEC SHEET" else "Spec sheet",
-                style = numStyle(24.sp, s.ink).copy(fontFamily = s.title, fontWeight = FontWeight.Bold),
+                style = numStyle(24.sp, s.ink).copy(fontFamily = s.title, fontWeight = s.titleWeight),
                 maxLines = 1,
             )
             Spacer(Modifier.weight(1f))
@@ -778,7 +792,7 @@ private fun SpecSheet(report: DeviceSpecs.Report?, state: DevicePageState, onClo
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             if (s.capsTitles) section.name.uppercase() else section.name,
-                            style = numStyle(19.sp, s.accent).copy(fontFamily = s.title, fontWeight = FontWeight.Bold),
+                            style = numStyle(19.sp, s.accent).copy(fontFamily = s.title, fontWeight = s.titleWeight),
                             modifier = Modifier.weight(1f),
                             maxLines = 1,
                         )
@@ -910,7 +924,7 @@ private fun DotLeader(modifier: Modifier) {
     val s = LocalPulseStyle.current
     Canvas(modifier.height(1.dp)) {
         drawLine(
-            s.hairline.copy(alpha = 1f).let { androidx.compose.ui.graphics.lerp(it, s.inkFaint, 0.4f) },
+            if (s.crimson) s.hairline.copy(alpha = 0.42f) else s.hairline.copy(alpha = 1f).let { androidx.compose.ui.graphics.lerp(it, s.inkFaint, 0.4f) },
             Offset(0f, size.height / 2),
             Offset(size.width, size.height / 2),
             1.dp.toPx(),

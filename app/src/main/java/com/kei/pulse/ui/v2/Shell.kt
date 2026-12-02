@@ -44,6 +44,8 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -75,6 +77,18 @@ fun PulseShell(
     HudBackground(modifier = Modifier.fillMaxSize()) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val compact = maxWidth < 600.dp
+            val style = LocalPulseStyle.current
+            if (style.eclipse && selected != NavDest.TUNE) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.66f), 0.17f to Color.Black.copy(alpha = 0.64f), 0.36f to Color.Black.copy(alpha = 0.48f), 1f to Color.Black.copy(alpha = 0.48f))),
+                )
+            }
+            if (style.crimson && selected != NavDest.TUNE) {
+                // The other pages put text straight on the picture: the ground is dimmed as much as the sky.
+                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.58f), 0.2f to Color.Black.copy(alpha = 0.62f), 1f to Color.Black.copy(alpha = 0.64f))))
+            }
             Row(Modifier.fillMaxSize().systemBarsPadding()) {
                 NavRail(selected, onNavigate, linked, width = if (compact) 72.dp else 92.dp, footer = railFooter, badges = badges)
                 Box(Modifier.weight(1f).fillMaxHeight()) { PadRevealMargins(content) }
@@ -137,11 +151,14 @@ private fun NavRail(
             .drawBehind {
                 val top = -bars.getTop(density).toFloat()
                 val bottom = size.height + bars.getBottom(density)
-                drawRect(s.screenBottom.copy(alpha = 0.55f), Offset(0f, top), androidx.compose.ui.geometry.Size(size.width, bottom - top))
+                drawRect(s.screenBottom.copy(alpha = if (s.eclipse) 0.72f else 0.55f), Offset(0f, top), androidx.compose.ui.geometry.Size(size.width, bottom - top))
                 drawLine(s.hairline, Offset(size.width - 1f, top), Offset(size.width - 1f, bottom), 1.dp.toPx())
             },
     ) {
         val viewport = maxHeight
+        // The rail's own text stops growing at 1.3: past that (the Odin 3 and Portal offer 1.5) its four items and the
+        // battery no longer fit the screen's height, and the link state at its foot was cut off (2026-12-02).
+        CappedTextScale {
         Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             RailStack(viewport) { sp ->
                 Column(
@@ -176,6 +193,7 @@ private fun NavRail(
                     )
                 }
             }
+        }
         }
     }
 }
@@ -213,19 +231,39 @@ private fun RailStack(viewport: Dp, content: @Composable (RailSpacing) -> Unit) 
     }
 }
 
+/** The app mark in Crimson: its light and shade kept, its teal turned to ember. */
+private val EmberMark = ColorFilter.colorMatrix(
+    ColorMatrix(floatArrayOf(.45f, .75f, .25f, 0f, 0f, .10f, .42f, .10f, 0f, 0f, .06f, .18f, .06f, 0f, 0f, 0f, 0f, 0f, 1f, 0f)),
+)
+
 /** The PULSE app mark: the launcher icon's two layers, in the theme's control shape. */
 @Composable
 fun AppMark(size: Dp = 56.dp) {
     val s = LocalPulseStyle.current
+    val shape = if (s.eclipse) CircleShape else s.controlShape
     Box(
         modifier = Modifier
             .size(size)
-            .clip(s.controlShape)
-            .border(1.dp, s.accent.copy(alpha = 0.45f), s.controlShape),
+            .clip(shape)
+            .border(1.dp, s.accent.copy(alpha = 0.45f), shape),
         contentAlignment = Alignment.Center,
     ) {
-        Image(painterResource(R.drawable.ic_launcher_background), contentDescription = null, modifier = Modifier.fillMaxSize())
-        Image(painterResource(R.drawable.ic_pulse_foreground), contentDescription = "PULSE", modifier = Modifier.size(size * 1.5f))
+        if (s.eclipse || s.crimson) {
+            // Eclipse: the mark in silver on black. Crimson: in ember.
+            Box(Modifier.fillMaxSize().background(Color.Black))
+        } else {
+            Image(painterResource(R.drawable.ic_launcher_background), contentDescription = null, modifier = Modifier.fillMaxSize())
+        }
+        Image(
+            painterResource(R.drawable.ic_pulse_foreground),
+            contentDescription = "PULSE",
+            colorFilter = when {
+                s.eclipse -> ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+                s.crimson -> EmberMark
+                else -> null
+            },
+            modifier = Modifier.size(size * 1.5f),
+        )
     }
 }
 
@@ -252,7 +290,7 @@ private fun RailItem(dest: NavDest, selected: Boolean, width: Dp, padV: Dp, badg
                 .then(
                     if (selected) {
                         Modifier
-                            .background(Brush.verticalGradient(listOf(s.accent.copy(alpha = 0.16f), s.accent.copy(alpha = 0.05f))))
+                            .background(Brush.verticalGradient(if (s.eclipse) listOf(Color.White.copy(alpha = 0.07f), Color.White.copy(alpha = 0.02f)) else listOf(s.accent.copy(alpha = 0.16f), s.accent.copy(alpha = 0.05f))))
                             .border(1.dp, s.accent.copy(alpha = 0.55f), shape)
                     } else {
                         Modifier
@@ -270,9 +308,12 @@ private fun RailItem(dest: NavDest, selected: Boolean, width: Dp, padV: Dp, badg
                 NavDest.SETTINGS -> Icon(Icons.Rounded.Settings, null, tint = tint, modifier = Modifier.size(20.dp))
                 NavDest.DEVICE -> Icon(Icons.Rounded.Memory, null, tint = tint, modifier = Modifier.size(20.dp))
             }
-            Text(
+            // One line, shrunk a little if it must: at Android's largest text (1.5 on the Odin 3) "Settings" broke as
+            // "Setting" / "s" (2026-12-02).
+            FitText(
                 dest.label,
-                style = bodyStyle(12.5.sp, if (selected) s.accentBright else s.inkDim, FontWeight.SemiBold),
+                bodyStyle(12.5.sp, if (selected) s.accentBright else s.inkDim, FontWeight.SemiBold),
+                modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
         if (badge) NewBadge(Modifier.align(Alignment.TopEnd).padding(top = 2.dp, end = 4.dp))
@@ -309,15 +350,16 @@ fun ScreenTitle(title: String, subtitle: String?, modifier: Modifier = Modifier)
                 if (s.capsTitles) title.uppercase() else title,
                 style = numStyle(30.sp, s.ink).copy(
                     fontFamily = s.title,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = if (s.capsTitles) androidx.compose.ui.unit.TextUnit(0.06f, androidx.compose.ui.unit.TextUnitType.Em) else androidx.compose.ui.unit.TextUnit.Unspecified,
+                    fontWeight = s.titleWeight,
+                    letterSpacing = if (s.capsTitles) androidx.compose.ui.unit.TextUnit(if (s.eclipse) 0.26f else 0.06f, androidx.compose.ui.unit.TextUnitType.Em) else androidx.compose.ui.unit.TextUnit.Unspecified,
                 ),
                 maxLines = 1,
+                modifier = if (s.eclipse) Modifier.trimTracking(30.sp, 0.26f).fitLine(s) else Modifier.fitLine(s),
             )
         }
         if (subtitle != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (s.cardForm != CardForm.GLASS) {
+                if (s.cardForm != CardForm.GLASS && !s.eclipse && !s.crimson) {
                     Box(
                         Modifier
                             .size(width = 26.dp, height = 2.dp)
@@ -325,7 +367,7 @@ fun ScreenTitle(title: String, subtitle: String?, modifier: Modifier = Modifier)
                     )
                     Spacer(Modifier.width(10.dp))
                 }
-                Text(subtitle.uppercase(), style = labelStyle(10.5.sp, s.inkDim, 0.2f), maxLines = 1)
+                Text(subtitle.uppercase(), style = labelStyle(10.5.sp, s.inkDim, 0.2f), maxLines = 1, modifier = Modifier.fitLine(s))
             }
         }
     }
@@ -342,7 +384,7 @@ fun MasterSwitchChip(enabled: Boolean, onChange: (Boolean) -> Unit) {
             .clip(s.controlShape)
             .background(
                 Brush.radialGradient(
-                    listOf(s.accent.copy(alpha = if (enabled) 0.2f else 0.06f), s.cardBottom.copy(alpha = 0.8f)),
+                    if (s.eclipse) listOf(Color.Black.copy(alpha = 0.55f), Color.Black.copy(alpha = 0.55f)) else listOf(s.accent.copy(alpha = if (enabled) 0.2f else 0.06f), s.cardBottom.copy(alpha = 0.8f)),
                     center = Offset(60f, 120f), radius = 260f,
                 ),
             )
@@ -352,7 +394,7 @@ fun MasterSwitchChip(enabled: Boolean, onChange: (Boolean) -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("PULSE", style = labelStyle(12.sp, if (enabled) s.accentBright else s.inkDim, 0.24f))
+        Text("PULSE", style = if (s.eclipse) labelStyle(14.sp, s.ink, 0.30f).copy(fontWeight = FontWeight.Normal) else labelStyle(12.sp, if (enabled) s.accentBright else s.inkDim, 0.24f))
         PulseSwitch(checked = enabled, onCheckedChange = null)
     }
 }

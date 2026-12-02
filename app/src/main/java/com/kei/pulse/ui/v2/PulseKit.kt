@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -51,8 +52,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -60,6 +63,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -98,7 +102,7 @@ fun numStyle(size: TextUnit, color: Color = LocalPulseStyle.current.ink): TextSt
 fun labelStyle(size: TextUnit = 11.sp, color: Color = LocalPulseStyle.current.inkDim, tracking: Float? = null): TextStyle {
     val s = LocalPulseStyle.current
     return TextStyle(
-        fontFamily = s.label, fontWeight = FontWeight.Bold, fontSize = size, color = color,
+        fontFamily = s.label, fontWeight = s.labelWeight, fontSize = size, color = color,
         letterSpacing = (tracking ?: s.labelTracking).em,
     )
 }
@@ -130,6 +134,8 @@ private fun PulseStyle.borderBrush(strong: Boolean): Brush = when (cardForm) {
     }
     CardForm.SQUARE -> Brush.linearGradient(listOf(hairline, hairline))
     CardForm.GLASS -> Brush.linearGradient(listOf(hairline, hairline))
+    CardForm.EMBER -> Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.10f), Unlit.copy(alpha = 0.12f)))
+    CardForm.VOID -> Brush.linearGradient(0f to Color.White.copy(alpha = 0.34f), 0.35f to Color.White.copy(alpha = 0.13f), 1f to Color.White.copy(alpha = 0.07f))
 }
 
 /**
@@ -160,16 +166,27 @@ fun PCard(
                 .fillMaxWidth()
                 .then(if (fillHeight) Modifier.fillMaxHeight() else Modifier)
                 .clip(shape)
-                .background(Brush.verticalGradient(listOf(s.cardTop, s.cardBottom)))
+                .background(
+                    // Eclipse's hero card lets more of the picture through than its other cards.
+                    if (s.eclipse && hero) {
+                        Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.46f), Color.Black.copy(alpha = 0.60f)))
+                    } else {
+                        Brush.verticalGradient(listOf(s.cardTop, s.cardBottom))
+                    },
+                )
                 .drawBehind {
                     // The boards' soft accent bloom in the top-left corner.
-                    drawRect(
-                        Brush.radialGradient(
-                            listOf(s.accent.copy(alpha = if (hero) 0.11f else 0.06f), Color.Transparent),
-                            center = Offset(size.width * 0.18f, 0f),
-                            radius = size.width * 0.45f,
-                        ),
-                    )
+                    // Crimson: the light in the air over a horizon, along the hero card's foot.
+                    if (s.crimson && hero) drawLimb(at = 0.72f, height = 90.dp.toPx(), strength = 0.34f)
+                    if (!s.eclipse && !s.crimson) {
+                        drawRect(
+                            Brush.radialGradient(
+                                listOf(s.accent.copy(alpha = if (hero) 0.11f else 0.06f), Color.Transparent),
+                                center = Offset(size.width * 0.18f, 0f),
+                                radius = size.width * 0.45f,
+                            ),
+                        )
+                    }
                     if (s.cardForm == CardForm.SQUARE || s.cardForm == CardForm.GLASS) {
                         // Inset top highlight (the sumi / glass sheen).
                         drawLine(Color.White.copy(alpha = 0.08f), Offset(0f, 1f), Offset(size.width, 1f), 1.dp.toPx())
@@ -240,13 +257,25 @@ fun SectionTitle(
                 Spacer(Modifier.width(8.dp))
             }
             LabelMark.NONE -> Unit
+            LabelMark.RING -> {
+                Canvas(Modifier.size(11.dp)) {
+                    val r = size.minDimension / 2 - 1.2f.dp.toPx()
+                    drawCircle(Brush.linearGradient(listOf(Color.White, Color.White.copy(alpha = 0.18f)), start = Offset(size.width, 0f), end = Offset(0f, size.height)), radius = r, style = Stroke(1.3f.dp.toPx()))
+                    val k = r * 0.707f
+                    drawCircle(Color.White, radius = 1.5f.dp.toPx(), center = Offset(size.width / 2 + k, size.height / 2 - k))
+                }
+                Spacer(Modifier.width(9.dp))
+            }
         }
         // Shrinks before it cuts: wide label faces (Michroma, Orbitron) ran out of room in narrow cards.
         FitText(
             text = text.uppercase(),
-            style = labelStyle(if (s.labelMark == LabelMark.NONE) 9.5.sp else 11.sp, color),
+            // Eclipse's "MODE" stands on the bare picture, over the rings once the page is scrolled: a dark halo keeps it legible.
+            style = labelStyle(if (s.labelMark == LabelMark.NONE) 9.5.sp else 11.sp, color)
+                .let { if (s.eclipse) it.copy(shadow = Shadow(Color.Black, blurRadius = 10f)) else it },
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = trailing != null),
+            modifier = Modifier.weight(1f, fill = trailing != null).fitLine(s),
+            minScale = FIT_MIN_SCALE / systemFontScale(),
         )
         trailing?.invoke(this)
     }
@@ -289,7 +318,7 @@ fun PSegmented(
             if (opt.sub == null) listOf(opt.label to main) else listOf(opt.label to main, opt.sub to segSubStyle(probe))
         }
         val gapPx = with(density) { SEG_SUB_GAP.roundToPx() }
-        val scale = rememberFitScale(labels, segmentPx, extraPx = { parts -> if (parts.size > 1) gapPx else 0 })
+        val scale = rememberFitScale(labels, segmentPx, FIT_MIN_SCALE / systemFontScale(), extraPx = { parts -> if (parts.size > 1) gapPx else 0 })
         SegmentedRow(options, selected, onSelect, Modifier.fillMaxWidth(), filled, fill = true, enabled, height, scale)
     }
 }
@@ -298,6 +327,9 @@ private val SEG_INSET = 3.dp
 private val SEG_GAP = 2.dp
 private val SEG_PAD_FILL = 6.dp
 private val SEG_SUB_GAP = 6.dp
+
+/** The text scale up to which a segmented row keeps its own height. */
+private const val SEG_GROW_FROM = 1.3f
 
 @Composable
 private fun segLabelStyle(label: String, color: Color): TextStyle =
@@ -326,7 +358,8 @@ private fun SegmentedRow(
     val shape = s.controlShape
     Row(
         modifier = modifier
-            .height(height)
+            // Taller past 1.3 text (the Odin 3 offers 1.5): the labels' lines no longer fit 40 dp.
+            .height(height * (systemFontScale() / SEG_GROW_FROM).coerceAtLeast(1f))
             .clip(shape)
             .background(s.well.copy(alpha = if (s.cardForm == CardForm.GLASS) 0.55f else 0.85f))
             .border(1.dp, s.hairline, shape)
@@ -341,7 +374,7 @@ private fun SegmentedRow(
             val bg: Modifier = when {
                 !on -> Modifier
                 filled -> Modifier.background(
-                    Brush.verticalGradient(listOf(s.accentBright.copy(alpha = 0.95f), s.accent)),
+                    if (s.crimson) EmberFill else Brush.verticalGradient(listOf(s.accentBright.copy(alpha = 0.95f), s.accent)),
                     segShape,
                 )
                 else -> Modifier
@@ -349,7 +382,7 @@ private fun SegmentedRow(
                     .border(1.dp, s.accent.copy(alpha = 0.7f), segShape)
             }
             val textColor = when {
-                on && filled -> s.screenBottom
+                on && filled -> if (s.crimson) Color.White else s.screenBottom
                 on -> s.ink
                 else -> s.inkDim
             }
@@ -365,7 +398,8 @@ private fun SegmentedRow(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(opt.label, style = segLabelStyle(opt.label, textColor).scaled(scale), maxLines = 1)
+                // Never broken inside a word (a label a pixel too wide for its segment read "12" for "120").
+                Text(opt.label, style = segLabelStyle(opt.label, textColor).scaled(scale), maxLines = 1, softWrap = false)
                 opt.sub?.let {
                     Spacer(Modifier.width(SEG_SUB_GAP))
                     Text(
@@ -381,8 +415,82 @@ private fun SegmentedRow(
 
 // ── Shrink to fit ──────────────────────────────────────────────────────────────────────────────────────────
 
+/**
+ * One line of Eclipse's (and Crimson's) face without the spare room around it: Saira's line is 1.57 em, and a text style can't make
+ * a line shorter than its font. Trimmed to 1.30 em it takes the same box as Signal's Chakra Petch, so Eclipse's rows have
+ * the other themes' heights and its numbers stand level with the text beside them. Other themes: no change. Single lines only.
+ */
+internal fun Modifier.fitLine(s: PulseStyle): Modifier = if (!s.eclipse && !s.crimson) {
+    this
+} else {
+    layout { measurable, constraints ->
+        val p = measurable.measure(constraints)
+        val h = kotlin.math.round(p.height * FIT_LINE).toInt()
+        layout(p.width, h) { p.place(0, -(p.height - h) / 2) }
+    }
+}
+
+private const val FIT_LINE = 0.825f
+
+/**
+ * Before Android 15 letter spacing is split around each letter, so a widely spaced title starts half a space in from
+ * the text under it. This pulls it back; later versions start it at the edge themselves.
+ */
+internal fun Modifier.trimTracking(size: TextUnit, em: Float): Modifier =
+    if (android.os.Build.VERSION.SDK_INT >= 35) this else offset { androidx.compose.ui.unit.IntOffset(-kotlin.math.round(size.toPx() * em / 2f).toInt(), 0) }
+
 /** [this] with its font size multiplied by [scale] (letter spacing is in em, so it follows). */
 fun TextStyle.scaled(scale: Float): TextStyle = if (scale >= 1f) this else copy(fontSize = fontSize * scale)
+
+/**
+ * Android's font size setting (never below 1): fixed slots grow with it, or values fall out of them, and labels may shrink by as
+ * much again, to the size they can have at the normal font. At the normal font it is 1 and changes nothing.
+ */
+@Composable
+internal fun systemFontScale(): Float = LocalDensity.current.fontScale.coerceAtLeast(1f)
+
+/**
+ * The text scale past which fixed-size chrome stops growing (Android's steps go 1.15, 1.3, then 1.5 on Android 15; the
+ * Odin 3 and Portal offer 1.5). Up to it nothing changes.
+ */
+internal const val TEXT_SCALE_CAP = 1.3f
+
+/** [content]'s text follows Android's size up to [TEXT_SCALE_CAP] and no further (the side rail, the in-game overlay). */
+@Composable
+internal fun CappedTextScale(content: @Composable () -> Unit) {
+    val base = LocalDensity.current
+    if (base.fontScale <= TEXT_SCALE_CAP) {
+        content()
+    } else {
+        androidx.compose.runtime.CompositionLocalProvider(LocalDensity provides androidx.compose.ui.unit.Density(base.density, TEXT_SCALE_CAP)) { content() }
+    }
+}
+
+/** A label's own scale that stops its text growing past [TEXT_SCALE_CAP] (1 up to it). */
+@Composable
+internal fun cappedTextScale(): Float = (TEXT_SCALE_CAP / systemFontScale()).coerceAtMost(1f)
+
+/**
+ * Measures at its natural size and, only if that is more than it is given, draws itself smaller until it fits (the overlay's
+ * Compact pill with the thermal warning on the Nova, its Full panel with everything on, and both at large fonts).
+ */
+internal fun Modifier.shrinkToFit(): Modifier = layout { measurable, constraints ->
+    val p = measurable.measure(constraints.copy(minWidth = 0, maxWidth = Constraints.Infinity, minHeight = 0, maxHeight = Constraints.Infinity))
+    val kw = if (constraints.hasBoundedWidth && p.width > constraints.maxWidth) constraints.maxWidth / p.width.toFloat() else 1f
+    val kh = if (constraints.hasBoundedHeight && p.height > constraints.maxHeight) constraints.maxHeight / p.height.toFloat() else 1f
+    val k = minOf(kw, kh)
+    if (k >= 1f) {
+        layout(p.width, p.height) { p.place(0, 0) }
+    } else {
+        layout(kotlin.math.ceil(p.width * k).toInt().coerceAtMost(constraints.maxWidth), kotlin.math.ceil(p.height * k).toInt()) {
+            p.placeWithLayer(0, 0) {
+                scaleX = k
+                scaleY = k
+                transformOrigin = TransformOrigin(0f, 0f)
+            }
+        }
+    }
+}
 
 /** The smallest a label may shrink to fit; past this it is too small to read and the layout must give it room. */
 const val FIT_MIN_SCALE = 0.72f
@@ -400,12 +508,14 @@ fun rememberFitScale(
     extraPx: (List<Pair<String, TextStyle>>) -> Int = { 0 },
 ): Float {
     val measurer = rememberTextMeasurer(cacheSize = 16)
-    return remember(labels, widthPx, minScale) {
+    // Scaling a large font down lands less exactly than scaling the normal one.
+    val headroom = if (systemFontScale() > 1f) 0.95f else 0.98f
+    return remember(labels, widthPx, minScale, headroom) {
         if (widthPx <= 0 || widthPx == Constraints.Infinity) return@remember 1f
         labels.minOfOrNull { group ->
             val natural = group.sumOf { (text, style) -> measurer.measure(text, style, maxLines = 1, softWrap = false).size.width } + extraPx(group)
             // 2 % headroom: glyph hinting does not scale exactly linearly with the font size.
-            if (natural <= widthPx) 1f else widthPx * 0.98f / natural
+            if (natural <= widthPx) 1f else widthPx * headroom / natural
         }?.coerceIn(minScale, 1f) ?: 1f
     }
 }
@@ -441,13 +551,17 @@ private const val SLASH_TITLE_MIN_SCALE = 0.8f
 @Composable
 private fun ModeTileTitle(title: String, style: TextStyle) {
     if (!title.contains(" / ")) {
-        Text(title, style = style, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        // Never broken inside a word ("AutoTD" / "P" at Android's largest font): the longest word decides the size.
+        BoxWithConstraints {
+            val scale = rememberFitScale(title.split(' ').map { listOf(it to style) }, constraints.maxWidth, FIT_MIN_SCALE / systemFontScale())
+            Text(title, style = style.scaled(scale), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
         return
     }
     val joined = title.replace(" / ", "\u00A0/\u00A0")
     BoxWithConstraints {
         val scale = rememberFitScale(listOf(listOf(joined to style)), constraints.maxWidth, minScale = 0f)
-        if (scale >= SLASH_TITLE_MIN_SCALE) {
+        if (scale >= SLASH_TITLE_MIN_SCALE / systemFontScale()) {
             Text(joined, style = style.scaled(scale), maxLines = 1, softWrap = false)
         } else {
             Text(title, style = style, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -473,17 +587,23 @@ fun ModeTile(
         // one line, "Tunes to your target" takes two): sizing each tile to its own text made a ragged row.
         modifier = modifier
             .testTag("mode-tile")
-            .height(MODE_TILE_HEIGHT)
+            .height(MODE_TILE_HEIGHT * systemFontScale())
             .drawWithContent {
                 drawContent()
                 if (selected) drawSelectionMarks(s)
             }
             .pulseFocusRing(shape)
             .clip(shape)
+            // Eclipse's tiles lie over the bright rings: black first, then the tile's own tint.
+            .then(if (s.eclipse) Modifier.background(Color.Black.copy(alpha = 0.55f)) else Modifier)
             .background(
                 if (selected) {
                     Brush.radialGradient(
-                        listOf(s.accent.copy(alpha = 0.18f), s.cardBottom),
+                        if (s.crimson) {
+                            listOf(Color(0xE03A0D08), Color(0xE80C0303))
+                        } else {
+                            listOf(s.accent.copy(alpha = if (s.eclipse) 0.11f else 0.18f), s.cardBottom.copy(alpha = if (s.eclipse) 0.4f else s.cardBottom.alpha))
+                        },
                         center = Offset(0f, 0f), radius = 420f,
                     )
                 } else {
@@ -506,9 +626,11 @@ fun ModeTile(
             bodyStyle(14.5.sp, if (selected) s.accentBright else s.ink, FontWeight.SemiBold).copy(lineHeight = 18.sp),
         )
         Spacer(Modifier.weight(1f))
+        // The caption keeps to its two lines: it grows with the font a little less than the rest.
+        val captionScale = (1.12f / systemFontScale()).coerceAtMost(1f)
         Text(
             subtitle,
-            style = bodyStyle(11.5.sp, s.inkDim).copy(lineHeight = 15.sp),
+            style = bodyStyle(11.5.sp, s.inkDim).copy(lineHeight = 15.sp * captionScale).scaled(captionScale),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -518,6 +640,21 @@ fun ModeTile(
 private val MODE_TILE_HEIGHT = 112.dp
 
 private fun DrawScope.drawSelectionMarks(s: PulseStyle) {
+    if (s.crimson) {
+        // Crimson: the line of light along the tile's foot.
+        val y = size.height - 0.75f.dp.toPx()
+        val inset = 9.dp.toPx()
+        drawLine(
+            Brush.horizontalGradient(0f to Color.Transparent, 0.5f to Color(0xFFFFD0A0), 1f to Color.Transparent),
+            Offset(inset, y), Offset(size.width - inset, y), 1.5f.dp.toPx(),
+        )
+        return
+    }
+    if (s.eclipse) {
+        // Eclipse: a small eclipse, top right.
+        drawSmallEclipse(Offset(size.width - 18.dp.toPx(), 18.dp.toPx()), 6.dp.toPx(), s.accentBright, beadScale = 0.45f)
+        return
+    }
     if (s.cardForm == CardForm.GLASS) {
         // Ad Astra: a small ring in the top-right corner.
         drawCircle(s.accent, radius = 4.dp.toPx(), center = Offset(size.width - 12.dp.toPx(), 12.dp.toPx()), style = Stroke(1.4.dp.toPx()))
@@ -557,6 +694,22 @@ fun PowerMeter(watts: Float?, limitW: Float?, maxW: Float, modifier: Modifier = 
             Text("${fmt0(maxW)} W", style = labelStyle(10.sp, s.inkDim, 0.06f), modifier = Modifier.align(Alignment.CenterEnd))
         }
         Spacer(Modifier.height(6.dp))
+        if (s.crimson) {
+            Canvas(Modifier.fillMaxWidth().height(14.dp)) {
+                drawTicks(watts?.let { it / maxW }, marker = limitW?.let { it / maxW }, markerColor = s.warn, tick = 2.5f.dp, gap = 2.5f.dp)
+            }
+            return@Column
+        }
+        if (s.eclipse) {
+            Canvas(Modifier.fillMaxWidth().height(14.dp)) {
+                if (limitW != null) {
+                    val x = limitW / maxW * size.width
+                    drawLine(s.warn, Offset(x, 0f), Offset(x, size.height), 1.4f.dp.toPx(), StrokeCap.Round)
+                }
+                drawEclipseLine(watts?.let { it / maxW }, beadScale = 1f, light = s.accentBright)
+            }
+            return@Column
+        }
         Canvas(Modifier.fillMaxWidth().height(14.dp)) {
             val gap = 3.dp.toPx()
             val segW = (size.width - gap * (segments - 1)) / segments
@@ -586,6 +739,14 @@ fun PowerMeter(watts: Float?, limitW: Float?, maxW: Float, modifier: Modifier = 
 @Composable
 fun StatBar(fraction: Float?, modifier: Modifier = Modifier, marker: Float? = null, secondHue: Boolean = false) {
     val s = LocalPulseStyle.current
+    if (s.crimson) {
+        Canvas(modifier.fillMaxWidth().height(6.dp)) { drawTicks(fraction, marker = marker) }
+        return
+    }
+    if (s.eclipse) {
+        Canvas(modifier.fillMaxWidth().height(6.dp)) { drawEclipseLine(fraction, beadScale = 0.72f, light = s.accentBright, marker = marker) }
+        return
+    }
     Canvas(modifier.fillMaxWidth().height(6.dp)) {
         val r = CornerRadius(size.height / 2)
         drawRoundRect(s.track, cornerRadius = r)
@@ -614,6 +775,30 @@ fun RingGauge(percent: Int?, modifier: Modifier = Modifier, size: Dp = 62.dp) {
             val stroke = 5.dp.toPx()
             val inset = stroke / 2 + 3.dp.toPx()
             val arcSize = Size(this.size.width - inset * 2, this.size.height - inset * 2)
+            if (s.crimson) {
+                drawTickRing(percent?.let { it / 100f })
+                return@Canvas
+            }
+            if (s.eclipse) {
+                val c = Offset(this.size.width / 2, this.size.height / 2)
+                val r = arcSize.width / 2
+                val topLeft = Offset(inset, inset)
+                drawArc(Color.White.copy(alpha = 0.17f), 0f, 360f, false, topLeft, arcSize, style = Stroke(1.4f.dp.toPx()))
+                if (percent == null) return@Canvas
+                val f = (percent / 100f).coerceIn(0f, 1f)
+                for (k in 0 until 7) {
+                    drawArc(s.accentBright.copy(alpha = 0.035f), -90f, 360f * f, false, topLeft, arcSize, style = Stroke((3f + 1.6f * k).dp.toPx(), cap = StrokeCap.Round))
+                }
+                drawArc(
+                    Brush.sweepGradient(
+                        0f to s.accentBright, 0.75f to s.accentBright, 0.751f to s.accentBright.copy(alpha = 0.25f), 1f to s.accentBright, center = c,
+                    ),
+                    -90f, 360f * f, false, topLeft, arcSize, style = Stroke(2.2f.dp.toPx(), cap = StrokeCap.Round),
+                )
+                val a = Math.toRadians(-90.0 + 360.0 * f)
+                drawBead(c.x + r * kotlin.math.cos(a).toFloat(), c.y + r * kotlin.math.sin(a).toFloat(), 0.8f, s.accentBright)
+                return@Canvas
+            }
             drawArc(s.track, 0f, 360f, false, Offset(inset, inset), arcSize, style = Stroke(stroke))
             val f = ((percent ?: 0) / 100f).coerceIn(0f, 1f)
             drawArc(
@@ -643,6 +828,14 @@ fun TraceChart(values: List<Float>, ceiling: Float, modifier: Modifier = Modifie
     val s = LocalPulseStyle.current
     Box(modifier) {
         Canvas(Modifier.matchParentSize()) {
+            if (s.crimson) {
+                if (values.size >= 2 && ceiling > 0f) drawEmberTrace(values, { size.height * (0.92f - 0.80f * (it / ceiling).coerceIn(0.02f, 1f)) }, fill = true)
+                return@Canvas
+            }
+            if (s.eclipse) {
+                if (values.size >= 2 && ceiling > 0f) drawEclipseTrace(values, ceiling, s.accentBright)
+                return@Canvas
+            }
             // Faint grid.
             for (i in 1..3) {
                 val y = size.height * i / 4f
@@ -709,16 +902,38 @@ fun PulseSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, modifie
                 },
             )
             .clip(trackShape)
-            .background(if (checked) s.accent.copy(alpha = 0.9f) else s.well)
+            .background(
+                when {
+                    s.eclipse -> Color.White.copy(alpha = if (checked) 0.10f else 0f)
+                    s.crimson -> if (checked) EmberDeep.copy(alpha = 0.62f) else Color.Black.copy(alpha = 0.40f)
+                    checked -> s.accent.copy(alpha = 0.9f)
+                    else -> s.well
+                },
+            )
             .border(1.dp, if (checked) s.accentBright.copy(alpha = 0.6f) else s.hairline, trackShape)
             .padding(4.dp),
         contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
     ) {
-        Box(
-            Modifier
-                .size(20.dp)
-                .background(if (checked) s.screenBottom else s.inkFaint, knobShape),
-        )
+        if (s.crimson) {
+            // On is the star; off is the bare ring.
+            Canvas(Modifier.size(20.dp)) { drawStarMark(center, size.minDimension / 2 - 2.dp.toPx(), checked) }
+        } else if (s.eclipse) {
+            // On is an eclipse; off is the bare disc.
+            Canvas(Modifier.size(20.dp)) {
+                val r = size.minDimension / 2 - 1.5f.dp.toPx()
+                if (checked) {
+                    drawSmallEclipse(center, r, s.accentBright, beadScale = 0.55f)
+                } else {
+                    drawCircle(Color.White.copy(alpha = 0.35f), radius = r, center = center, style = Stroke(1.3f.dp.toPx()))
+                }
+            }
+        } else {
+            Box(
+                Modifier
+                    .size(20.dp)
+                    .background(if (checked) s.screenBottom else s.inkFaint, knobShape),
+            )
+        }
     }
 }
 
@@ -751,7 +966,7 @@ fun GhostButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
             .pulseFocusRing(shape)
             .clip(shape)
             .background(s.well.copy(alpha = 0.6f))
-            .border(1.dp, if (s.cardForm == CardForm.GLASS) s.accent.copy(alpha = 0.4f) else s.hairline.copy(alpha = 1f).let { lerp(it, s.inkFaint, 0.35f) }, shape)
+            .border(1.dp, if (s.cardForm == CardForm.GLASS) s.accent.copy(alpha = 0.4f) else if (s.crimson) s.hairline.copy(alpha = .42f) else s.hairline.copy(alpha = 1f).let { lerp(it, s.inkFaint, 0.35f) }, shape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = ripple(),
@@ -964,7 +1179,7 @@ fun Modifier.pulseFocusRing(shape: Shape? = null): Modifier = composed {
                 translate(-gap, -gap) {
                     // Each theme marks focus in its own language (the same marks its overlay and cards use).
                     when (s.cardForm) {
-                        CardForm.ROUNDED -> {               // Signal, Crimson: a soft accent glow with a bright edge
+                        CardForm.ROUNDED, CardForm.VOID, CardForm.EMBER -> {  // Signal, Eclipse, Crimson: a soft accent glow with a bright edge
                             drawOutline(outline, s.accent.copy(alpha = 0.28f), style = Stroke(w * 3.5f))
                             drawOutline(outline, s.accentBright, style = Stroke(w))
                         }
@@ -1015,3 +1230,130 @@ fun PTextButton(
     )
 }
 
+
+
+/** Eclipse's one ornament, Baily's bead: a point of [light] with a soft halo and a short flare. */
+internal fun DrawScope.drawBead(x: Float, y: Float, k: Float, light: Color) {
+    val c = Offset(x, y)
+    val halo = 15.dp.toPx() * k
+    drawCircle(
+        Brush.radialGradient(
+            0f to light.copy(alpha = 0.55f), 0.10f to light.copy(alpha = 0.33f), 0.22f to light.copy(alpha = 0.155f), 0.38f to light.copy(alpha = 0.062f),
+            0.58f to light.copy(alpha = 0.020f), 0.80f to light.copy(alpha = 0.005f), 1f to Color.Transparent,
+            center = c, radius = halo,
+        ),
+        radius = halo, center = c,
+    )
+    val l = 11.dp.toPx() * k
+    drawLine(
+        Brush.horizontalGradient(listOf(Color.Transparent, light.copy(alpha = 0.75f), Color.Transparent), startX = x - l, endX = x + l),
+        Offset(x - l, y), Offset(x + l, y), 1.dp.toPx(),
+    )
+    drawLine(
+        Brush.verticalGradient(listOf(Color.Transparent, light.copy(alpha = 0.6f), Color.Transparent), startY = y - l * 0.7f, endY = y + l * 0.7f),
+        Offset(x, y - l * 0.7f), Offset(x, y + l * 0.7f), 1.dp.toPx(),
+    )
+    drawCircle(light, radius = 2.4f.dp.toPx() * k, center = c)
+}
+
+/**
+ * Eclipse's line: a hairline track, the lit part brightening toward its end, the bead on the end ([beadScale] 0: none).
+ * [marker] (0..1) is a small tick, left out when the line ends right at it. A null [fraction] draws the bare track.
+ */
+internal fun DrawScope.drawEclipseLine(fraction: Float?, beadScale: Float, light: Color, marker: Float? = null) {
+    val cy = size.height / 2
+    drawLine(Color.White.copy(alpha = 0.17f), Offset(0f, cy), Offset(size.width, cy), 1.4f.dp.toPx(), StrokeCap.Round)
+    val end = fraction?.let { size.width * it.coerceIn(0f, 1f) }
+    if (end != null && end > 1f) {
+        drawLine(Brush.horizontalGradient(listOf(light.copy(alpha = 0.10f), light), endX = end), Offset(0f, cy), Offset(end, cy), 2.dp.toPx(), StrokeCap.Round)
+    }
+    marker?.let {
+        val x = it.coerceIn(0f, 1f) * size.width
+        if (end == null || kotlin.math.abs(x - end) > 9.dp.toPx()) {
+            drawLine(Color.White.copy(alpha = 0.5f), Offset(x, 0f), Offset(x, size.height), 1.2f.dp.toPx(), StrokeCap.Round)
+        }
+    }
+    if (end != null && beadScale > 0f) drawBead(end, cy, beadScale, light)
+}
+
+/** A small eclipse: a black disc rimmed with light, its bead at the upper right (the switch, the picked mode). */
+internal fun DrawScope.drawSmallEclipse(c: Offset, r: Float, light: Color, beadScale: Float, glow: Float = 1.9f) {
+    val g = r * glow
+    drawCircle(
+        Brush.radialGradient(1f / glow to EclipseGold.copy(alpha = 0.45f), (1f + 1f / glow) / 2 to EclipseBlue.copy(alpha = 0.15f), 1f to Color.Transparent, center = c, radius = g),
+        radius = g, center = c,
+    )
+    drawCircle(Color.Black, radius = r, center = c)
+    drawCircle(light, radius = r, center = c, style = Stroke(1.6f.dp.toPx()))
+    drawBead(c.x + r * 0.707f, c.y - r * 0.707f, beadScale, light)
+}
+
+/** Eclipse's two fixed lights: the sunlit edge and the air beyond it. */
+internal val EclipseGold = Color(0xFFFFC98A)
+internal val EclipseBlue = Color(0xFF5FA2FF)
+
+/** Eclipse's power trace: one line coming up out of the dark to the bead at "now". */
+private fun DrawScope.drawEclipseTrace(values: List<Float>, ceiling: Float, light: Color) {
+    val step = size.width / (values.size - 1)
+    fun y(v: Float) = size.height * (0.94f - 0.80f * (v / ceiling).coerceIn(0.02f, 1f))
+    val path = Path().apply {
+        moveTo(0f, y(values[0]))
+        for (i in 1 until values.size) {
+            // Eased between samples, so it reads as one line and not a chart of points.
+            val x0 = (i - 1) * step
+            cubicTo(x0 + step / 2, y(values[i - 1]), x0 + step / 2, y(values[i]), i * step, y(values[i]))
+        }
+    }
+    val brush = Brush.horizontalGradient(listOf(Color.Transparent, light.copy(alpha = 0.45f), light))
+    drawPath(path, brush, alpha = 0.08f, style = Stroke(6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+    drawPath(path, brush, style = Stroke(1.5f.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+    drawBead(size.width, y(values.last()), 0.9f, light)
+}
+
+/** PULSE's slider: Material's own in every theme but Eclipse, which draws its hairline and bead (same behaviour). */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+fun PSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    steps: Int = 0,
+    onValueChangeFinished: (() -> Unit)? = null,
+    colors: androidx.compose.material3.SliderColors = androidx.compose.material3.SliderDefaults.colors(),
+) {
+    val s = LocalPulseStyle.current
+    if (s.crimson) {
+        androidx.compose.material3.Slider(
+            value = value, onValueChange = onValueChange, modifier = modifier, enabled = enabled, valueRange = valueRange, steps = steps,
+            onValueChangeFinished = onValueChangeFinished, colors = colors,
+            thumb = { Canvas(Modifier.size(20.dp)) { drawStarMark(center, 8.dp.toPx(), true) } },
+            track = { state ->
+                val span = state.valueRange.endInclusive - state.valueRange.start
+                val f = if (span > 0f) ((state.value - state.valueRange.start) / span).coerceIn(0f, 1f) else 0f
+                Canvas(Modifier.fillMaxWidth().height(6.dp)) { drawTicks(f) }
+            },
+        )
+        return
+    }
+    if (!s.eclipse) {
+        androidx.compose.material3.Slider(
+            value = value, onValueChange = onValueChange, modifier = modifier, enabled = enabled, valueRange = valueRange, steps = steps,
+            onValueChangeFinished = onValueChangeFinished, colors = colors,
+        )
+        return
+    }
+    val light = (if (colors.activeTrackColor == s.warn) s.warn else s.accentBright).copy(alpha = if (enabled) 1f else 0.4f)
+    androidx.compose.material3.Slider(
+        value = value, onValueChange = onValueChange, modifier = modifier, enabled = enabled, valueRange = valueRange, steps = steps,
+        onValueChangeFinished = onValueChangeFinished, colors = colors,
+        // The thumb is the bead on the line's end (drawn past its narrow slot, so the line runs the full width).
+        thumb = { Canvas(Modifier.size(width = 4.dp, height = 20.dp)) { drawBead(center.x, center.y, 1.25f, light) } },
+        track = { state ->
+            val span = state.valueRange.endInclusive - state.valueRange.start
+            val f = if (span > 0f) ((state.value - state.valueRange.start) / span).coerceIn(0f, 1f) else 0f
+            Canvas(Modifier.fillMaxWidth().height(16.dp)) { drawEclipseLine(f, beadScale = 0f, light = light) }
+        },
+    )
+}

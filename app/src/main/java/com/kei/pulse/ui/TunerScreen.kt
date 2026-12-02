@@ -45,7 +45,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
+import com.kei.pulse.ui.v2.PSlider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -1060,6 +1060,8 @@ private fun PolicyCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
+                // The name gives way, not the clock chip: at the largest text the chip broke "Current" mid-word.
+                modifier = Modifier.weight(1f, fill = false),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1081,7 +1083,9 @@ private fun PolicyCard(
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    policy.cpuIds.forEach { cpuId ->
+                    // A large font needs this room for the clock beside it (it broke into one letter per line).
+                    val icons = if (com.kei.pulse.ui.v2.systemFontScale() > 1.1f) emptyList() else policy.cpuIds
+                    icons.forEach { cpuId ->
                         Icon(
                             Icons.Filled.Memory,
                             contentDescription = "CPU $cpuId",
@@ -1102,6 +1106,8 @@ private fun PolicyCard(
                 Text(
                     text = "Current ${formatFrequency(actualValue, boosted = policy.isBoosted(actualValue))}",
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    maxLines = 1,
+                    softWrap = false,
                     style = MaterialTheme.typography.labelMedium,
                     color = if (actualSatisfiesSelected) {
                         MaterialTheme.colorScheme.onPrimaryContainer
@@ -1120,7 +1126,7 @@ private fun PolicyCard(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Slider(
+                PSlider(
                     value = currentIndex.toFloat(),
                     onValueChange = { raw ->
                         val index = raw.toInt().coerceIn(0, supported.lastIndex)

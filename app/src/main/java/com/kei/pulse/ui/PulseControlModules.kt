@@ -15,7 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
+import com.kei.pulse.ui.v2.PSlider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -479,7 +479,7 @@ fun PowerTargetModule(
                 com.kei.pulse.ui.v2.PulseSwitch(checked = enabled, onCheckedChange = onEnabledChange)
             }
             if (enabled) {
-                Slider(
+                PSlider(
                     value = live,
                     onValueChange = { live = it },
                     onValueChangeFinished = { onPercentChange(live.toInt()) },

@@ -42,6 +42,7 @@ import com.kei.pulse.ui.theme.PulseTheme
 import com.kei.pulse.ui.v2.AppMark
 import com.kei.pulse.ui.v2.PCard
 import com.kei.pulse.ui.v2.bodyStyle
+import com.kei.pulse.ui.v2.emberRim
 import com.kei.pulse.ui.v2.metaStyle
 
 /**
@@ -60,6 +61,8 @@ fun SwitchBannerCard(banner: SwitchBanner, modifier: Modifier = Modifier) {
             .width(androidx.compose.foundation.layout.IntrinsicSize.Max)
             .widthIn(min = 300.dp, max = SwitchBannerOverlay.MAX_WIDTH_DP.dp)
             .testTag("switch-banner")
+            // Its window is exactly the card, so the light stays inside the edge.
+            .then(if (s.eclipse) Modifier.eclipseEdge(s.cardRadius, outside = false) else if (s.crimson) Modifier.emberRim(s.cardRadius) else Modifier)
             // A solid backing under the theme's card: glass themes (Ad Astra, Ronin) are see-through, and a
             // banner over a busy game or PULSE's own header was hard to read (Odin 3, 2026-11-26).
             .background(s.screenBottom.copy(alpha = 1f), s.cardShape),
@@ -77,7 +80,7 @@ fun SwitchBannerCard(banner: SwitchBanner, modifier: Modifier = Modifier) {
                 )
                 Text(
                     banner.detail,
-                    style = metaStyle(12.5.sp, s.accentBright),
+                    style = metaStyle(12.5.sp, if (s.eclipse) s.inkDim else s.accentBright),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

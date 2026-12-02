@@ -55,6 +55,7 @@ import com.kei.pulse.ui.v2.fadeBelow
 import com.kei.pulse.ui.v2.hasMoreBelow
 import com.kei.pulse.ui.v2.padScroll
 import com.kei.pulse.ui.v2.pulseFocusRing
+import com.kei.pulse.ui.v2.scaled
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -266,7 +267,8 @@ private fun PerAppRow(
     onClick: () -> Unit,
 ) {
     val configured = config != null
-    val accent = MaterialTheme.colorScheme.primary
+    // Crimson: its amber, the red is heavy at caption size.
+    val accent = if (com.kei.pulse.ui.theme.LocalPulseStyle.current.crimson) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
     val st = com.kei.pulse.ui.theme.LocalPulseStyle.current
     val shape = st.controlShape
     Box(
@@ -274,9 +276,11 @@ private fun PerAppRow(
             .fillMaxWidth()
             .pulseFocusRing(shape)
             .clip(shape)
+            // Eclipse's rows lie over a bright picture: black first, then the row's own tint.
+            .then(if (st.eclipse || st.crimson) Modifier.background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f)) else Modifier)
             .background(
                 if (configured) {
-                    androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(st.accent.copy(alpha = 0.14f), st.cardBottom.copy(alpha = 0.9f)))
+                    androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(st.accent.copy(alpha = 0.14f), st.cardBottom.copy(alpha = if (st.eclipse || st.crimson) 0.4f else 0.9f)))
                 } else {
                     androidx.compose.ui.graphics.Brush.verticalGradient(listOf(st.cardTop, st.cardBottom))
                 },
@@ -301,7 +305,8 @@ private fun PerAppRow(
                 )
                 Text(
                     text = bindingSummary(config, profiles),
-                    style = MaterialTheme.typography.bodySmall,
+                    // Past 1.3 its text stops growing: "AutoTDP 60 fps · Park" was cut in Cyberpunk at 1.5.
+                    style = MaterialTheme.typography.bodySmall.scaled(com.kei.pulse.ui.v2.cappedTextScale()),
                     color = if (configured) accent else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                 )
