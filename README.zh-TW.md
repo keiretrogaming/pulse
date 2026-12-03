@@ -154,19 +154,21 @@ PULSE 可透過單一**「維持目標溫度」**開關，以兩種方式直接�
 
 <div align="center"><img src="docs/screenshots/tile.png" alt="快速設定資訊磚面板" width="640"></div>
 
-### 五款主題
+### 六款主題
 
-**Signal**（預設）、**Crimson**、**Cyberpunk**、**Ronin** 與 **Ad Astra** — 全數採用適合 OLED 的深色風格，各自擁有專屬配色、字體、造型與動態背景。整個應用程式皆完整支援手把操作。
+**Signal**（預設）、**Crimson**、**Cyberpunk**、**Ronin**、**Ad Astra** 與 **Eclipse** — 全數採用適合 OLED 的深色風格，各自擁有專屬配色、字體、造型與背景。整個應用程式皆完整支援手把操作與 Android 大字體設定。
 
-<div align="center"><img src="docs/screenshots/themes.png" alt="PULSE 五款主題" width="720"></div>
+<div align="center"><img src="docs/screenshots/themes.png" alt="PULSE 六款主題" width="720"></div>
 
 <details>
 <summary>各主題外觀簡介</summary>
 
-- **Signal / Crimson** — 星座遙測星圖風格，分別為青綠色與深紅色調。
+- **Signal** — 青綠色調的星座遙測星圖風格。
+- **Crimson** — 垂死恆星的餘燼：紅巨星夕照下的熔岩行星（靜態背景）。
 - **Cyberpunk** — 霓虹洋紅與青藍配色、切角造型與透視網格。
 - **Ronin** — 墨黑與緋紅：血月下的孤獨浪人意境。
 - **Ad Astra** — 星空之上的光線追蹤黑洞視覺效果。
+- **Eclipse** — 遮蔽恆星的環狀行星，專為 OLED 螢幕設計的極致純黑風格（靜態背景）。
 
 </details>
 
@@ -242,7 +244,7 @@ PULSE 可透過單一**「維持目標溫度」**開關，以兩種方式直接�
 - **RGB 模式** — 關閉 / 電池 / 熱度 / 手動自訂左右搖桿顏色與亮度。
 - **已儲存設定** — 儲存 / 編輯 / 刪除 / 重新排序 / 匯入 / 匯出。
 - **自動化** — 開機自動套用、休眠切換、快速設定資訊磚行為。
-- **主題** — Signal / Crimson / Cyberpunk / Ronin / Ad Astra。
+- **主題** — Signal / Crimson / Cyberpunk / Ronin / Ad Astra / Eclipse。
 
 </details>
 
