@@ -299,11 +299,22 @@ class TunerViewModel(
         // this synchronously during construction and reintroduce exactly the blocking call it avoids.
         viewModelScope.launch(Dispatchers.IO) {
             val reachable = refreshRateController.effectivePanelRates()
-            _autoTdpFpsOptions.value = PerAppConfig.fpsTargetsFor(repository.socModel(), reachable)
-            _refreshRateOptions.value = com.kei.pulse.model.RefreshRatePlan.offeredRates(
+            val newFpsOptions = PerAppConfig.fpsTargetsFor(repository.socModel(), reachable)
+            val newRefreshOptions = com.kei.pulse.model.RefreshRatePlan.offeredRates(
                 reachable,
                 com.kei.pulse.model.DeviceProfiles.forSoc(repository.socModel()).panelRates,
             )
+            _autoTdpFpsOptions.value = newFpsOptions
+            _refreshRateOptions.value = newRefreshOptions
+            if (_autoTdpFpsTarget.value !in newFpsOptions && newFpsOptions.isNotEmpty()) {
+                val snapped = PerAppConfig.snapFpsTarget(_autoTdpFpsTarget.value, newFpsOptions)
+                _autoTdpFpsTarget.value = snapped
+                settingsStorage.persistAutoTdpFpsTarget(snapped)
+            }
+            val curRr = _refreshRate.value
+            if (curRr != null && curRr !in newRefreshOptions && newRefreshOptions.isNotEmpty()) {
+                _refreshRate.value = newRefreshOptions.last()
+            }
         }
     }
 
