@@ -1325,6 +1325,12 @@ class TunerViewModel(
         }
     }
 
+    fun setAppLanguage(language: com.kei.pulse.i18n.AppLanguage) {
+        viewModelScope.launch {
+            settingsStorage.persistAppLanguage(language)
+        }
+    }
+
     fun setColorSource(colorSource: AppColorSource) {
         viewModelScope.launch {
             settingsStorage.persistColorSource(colorSource)

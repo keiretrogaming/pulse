@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -59,6 +60,14 @@ import com.kei.pulse.ui.theme.LocalPulseStyle
 
 /** The top-level screens on the 2.0 side rail. */
 enum class NavDest(val label: String) { TUNE("Tune"), GAMES("Games"), SETTINGS("Settings"), DEVICE("Device") }
+
+@Composable
+fun NavDest.localizedLabel(): String = when (this) {
+    NavDest.TUNE -> stringResource(R.string.nav_tune)
+    NavDest.GAMES -> stringResource(R.string.nav_games)
+    NavDest.SETTINGS -> stringResource(R.string.nav_settings)
+    NavDest.DEVICE -> stringResource(R.string.nav_device)
+}
 
 /**
  * The 2.0 app frame: the theme's animated background, the side rail (Tune / Games / Settings / Device, the PULSE
@@ -188,7 +197,7 @@ private fun NavRail(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        if (linked) "LINKED" else "NO LINK",
+                        stringResource(if (linked) R.string.status_linked else R.string.status_no_link),
                         style = labelStyle(10.sp, s.inkDim, 0.16f),
                     )
                 }
@@ -311,7 +320,7 @@ private fun RailItem(dest: NavDest, selected: Boolean, width: Dp, padV: Dp, badg
             // One line, shrunk a little if it must: at Android's largest text (1.5 on the Odin 3) "Settings" broke as
             // "Setting" / "s" (2026-12-02).
             FitText(
-                dest.label,
+                dest.localizedLabel(),
                 bodyStyle(12.5.sp, if (selected) s.accentBright else s.inkDim, FontWeight.SemiBold),
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
@@ -325,7 +334,7 @@ private fun RailItem(dest: NavDest, selected: Boolean, width: Dp, padV: Dp, badg
 private fun NewBadge(modifier: Modifier = Modifier) {
     val s = LocalPulseStyle.current
     Text(
-        "NEW",
+        stringResource(R.string.badge_new),
         style = labelStyle(7.5.sp, s.screenBottom, 0.12f),
         modifier = modifier
             .clip(s.chipShape)

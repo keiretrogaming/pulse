@@ -58,6 +58,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.res.stringResource
+import com.kei.pulse.R
 import com.kei.pulse.data.FpsReader
 import com.kei.pulse.data.TelemetrySnapshot
 import com.kei.pulse.model.OverlayElement
@@ -81,6 +83,24 @@ enum class SettingsCategory(val title: String, val blurb: String) {
     OVERLAY("Overlay & Quick Access", "Live stats over your games, and the in-game Quick Access bar."),
     APPEARANCE("Appearance", "Theme and joystick lighting."),
     DIAGNOSTICS("Diagnostics & About", "Logs for reporting a problem, the version and supported devices."),
+}
+
+@Composable
+fun SettingsCategory.localizedTitle(): String = when (this) {
+    SettingsCategory.GENERAL -> stringResource(R.string.settings_cat_general_title)
+    SettingsCategory.PROFILES -> stringResource(R.string.settings_cat_profiles_title)
+    SettingsCategory.OVERLAY -> stringResource(R.string.settings_cat_overlay_title)
+    SettingsCategory.APPEARANCE -> stringResource(R.string.settings_cat_appearance_title)
+    SettingsCategory.DIAGNOSTICS -> stringResource(R.string.settings_cat_diagnostics_title)
+}
+
+@Composable
+fun SettingsCategory.localizedBlurb(): String = when (this) {
+    SettingsCategory.GENERAL -> stringResource(R.string.settings_cat_general_blurb)
+    SettingsCategory.PROFILES -> stringResource(R.string.settings_cat_profiles_blurb)
+    SettingsCategory.OVERLAY -> stringResource(R.string.settings_cat_overlay_blurb)
+    SettingsCategory.APPEARANCE -> stringResource(R.string.settings_cat_appearance_blurb)
+    SettingsCategory.DIAGNOSTICS -> stringResource(R.string.settings_cat_diagnostics_blurb)
 }
 
 private fun SettingsCategory.icon(): ImageVector = when (this) {
@@ -107,7 +127,7 @@ fun SettingsCategoryList(
             .padding(start = 18.dp, end = 14.dp, top = 22.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        ScreenTitle("Settings", null, Modifier.padding(start = 6.dp, bottom = 16.dp))
+        ScreenTitle(stringResource(R.string.settings_title), null, Modifier.padding(start = 6.dp, bottom = 16.dp))
         SettingsCategory.entries.forEach { c ->
             val on = showSelection && c == selected
             val shape = s.controlShape
@@ -131,7 +151,7 @@ fun SettingsCategoryList(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Icon(c.icon(), contentDescription = null, tint = if (on) s.accent else s.inkDim, modifier = Modifier.size(18.dp))
-                Text(c.title, style = bodyStyle(15.sp, if (on) s.accentBright else s.ink, if (on) FontWeight.SemiBold else FontWeight.Medium))
+                Text(c.localizedTitle(), style = bodyStyle(15.sp, if (on) s.accentBright else s.ink, if (on) FontWeight.SemiBold else FontWeight.Medium))
             }
         }
     }
@@ -145,7 +165,7 @@ fun SettingsDetailHeader(category: SettingsCategory, onBack: (() -> Unit)?) {
         if (onBack != null) {
             Icon(
                 Icons.Rounded.ArrowBack,
-                contentDescription = "Back to Settings",
+                contentDescription = stringResource(R.string.settings_back),
                 tint = s.ink,
                 modifier = Modifier
                     .padding(end = 12.dp, top = 4.dp)
@@ -157,11 +177,11 @@ fun SettingsDetailHeader(category: SettingsCategory, onBack: (() -> Unit)?) {
         }
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                category.title,
+                category.localizedTitle(),
                 style = numStyle(24.sp, s.ink).copy(fontFamily = s.title, fontWeight = s.titleWeight),
                 modifier = Modifier.fitLine(s),
             )
-            Text(category.blurb, style = metaStyle(13.sp))
+            Text(category.localizedBlurb(), style = metaStyle(13.sp))
         }
     }
 }
@@ -229,7 +249,14 @@ fun OverlayLayoutCards(selected: OverlayPreset, onSelect: (OverlayPreset) -> Uni
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                Text(p.label, style = bodyStyle(15.sp, if (on) s.accentBright else s.ink, FontWeight.SemiBold))
+                val pLabel = stringResource(
+                    when (p) {
+                        OverlayPreset.COMPACT -> R.string.overlay_preset_compact
+                        OverlayPreset.DETAILED -> R.string.overlay_preset_detailed
+                        OverlayPreset.FULL -> R.string.overlay_preset_full
+                    },
+                )
+                Text(pLabel, style = bodyStyle(15.sp, if (on) s.accentBright else s.ink, FontWeight.SemiBold))
             }
         }
     }
@@ -321,9 +348,19 @@ private fun ThemeCard(id: PulseThemeId, on: Boolean, onClick: () -> Unit, modifi
             )
         }
         Box(Modifier.height(22.dp), contentAlignment = Alignment.CenterStart) {
+            val labelText = stringResource(
+                when (id) {
+                    PulseThemeId.SIGNAL -> R.string.theme_signal_label
+                    PulseThemeId.CRIMSON -> R.string.theme_crimson_label
+                    PulseThemeId.CYBERPUNK -> R.string.theme_cyberpunk_label
+                    PulseThemeId.RONIN -> R.string.theme_ronin_label
+                    PulseThemeId.ADASTRA -> R.string.theme_adastra_label
+                    PulseThemeId.ECLIPSE -> R.string.theme_eclipse_label
+                },
+            )
             FitText(
                 modifier = Modifier.wrapContentHeight(unbounded = true),
-                text = if (t.capsTitles) id.label.uppercase() else id.label,
+                text = if (t.capsTitles) labelText.uppercase() else labelText,
                 style = androidx.compose.ui.text.TextStyle(
                     fontFamily = t.title,
                     fontWeight = if (t.eclipse) FontWeight.Normal else FontWeight.Bold,
@@ -334,7 +371,16 @@ private fun ThemeCard(id: PulseThemeId, on: Boolean, onClick: () -> Unit, modifi
             )
         }
         Text(
-            id.tagline,
+            stringResource(
+                when (id) {
+                    PulseThemeId.SIGNAL -> R.string.theme_signal_tagline
+                    PulseThemeId.CRIMSON -> R.string.theme_crimson_tagline
+                    PulseThemeId.CYBERPUNK -> R.string.theme_cyberpunk_tagline
+                    PulseThemeId.RONIN -> R.string.theme_ronin_tagline
+                    PulseThemeId.ADASTRA -> R.string.theme_adastra_tagline
+                    PulseThemeId.ECLIPSE -> R.string.theme_eclipse_tagline
+                },
+            ),
             // Two lines in the card's fixed slot: past 1.3 it needed three and ended in "…".
             style = androidx.compose.ui.text.TextStyle(fontFamily = t.body, fontSize = 11.5.sp, lineHeight = 15.sp, color = t.inkDim).let {
                 val k = cappedTextScale()
@@ -360,7 +406,7 @@ fun OverlayPreviewPane(
 ) {
     val s = LocalPulseStyle.current
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SectionTitle("Preview")
+        SectionTitle(stringResource(R.string.overlay_preview_title))
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -394,7 +440,7 @@ fun OverlayPreviewPane(
             }
         }
         Text(
-            "While the overlay is unlocked, tap LAYOUT in game to cycle it. Your item choices stay as they are.",
+            stringResource(R.string.overlay_preview_hint),
             style = metaStyle(12.5.sp),
         )
     }

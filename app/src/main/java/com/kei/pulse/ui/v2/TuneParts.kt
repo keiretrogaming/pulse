@@ -39,10 +39,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kei.pulse.R
 import com.kei.pulse.data.AutoTuneController
 import com.kei.pulse.data.FanController
 import com.kei.pulse.data.TelemetrySnapshot
@@ -73,7 +75,7 @@ fun TuneHeader(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        ScreenTitle("Tune", deviceLine, Modifier.padding(end = 20.dp))
+        ScreenTitle(stringResource(R.string.tune_title), deviceLine, Modifier.padding(end = 20.dp))
         HeaderChip(
             // Crimson's star stands just clear of this chip (its width follows the device's name).
             modifier = if (s.crimson) {
@@ -84,9 +86,9 @@ fun TuneHeader(
             onClick = onOpenGames,
         ) {
             Icon(Icons.Rounded.SportsEsports, null, tint = s.accent, modifier = Modifier.size(18.dp))
-            Text("Global profile", style = bodyStyle(14.sp, s.ink, FontWeight.SemiBold))
+            Text(stringResource(R.string.tune_global_profile), style = bodyStyle(14.sp, s.ink, FontWeight.SemiBold))
             Text(
-                if (perGameCount > 0) "$perGameCount per-game" else "All games",
+                if (perGameCount > 0) stringResource(R.string.tune_per_game_fmt, perGameCount) else stringResource(R.string.tune_all_games),
                 style = bodyStyle(12.sp, s.accent, FontWeight.SemiBold),
                 modifier = Modifier
                     .clip(s.chipShape)
@@ -139,25 +141,25 @@ fun LiveHeroCard(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     PulseWaveGlyph(s.accent)
                     Text(
-                        if (autoTdpOn) "AUTOTDP" else activeTier.label.uppercase(),
+                        if (autoTdpOn) stringResource(R.string.tune_autotdp_title) else powerTierLabel(activeTier).uppercase(),
                         style = if (s.eclipse) labelStyle(16.sp, s.ink, 0.24f).copy(fontWeight = FontWeight.Normal) else labelStyle(15.sp, s.accent, 0.2f),
                         maxLines = 1,
                     )
                     when {
-                        autoTdpOn -> StatusPill("On for every game", s.good)
-                        tierNotApplied -> StatusPill("Saved, not applied · tap to apply", s.warn, Modifier.pulseFocusRing().clickable(onClick = onReapplyTier))
-                        else -> StatusPill("Applied", s.good)
+                        autoTdpOn -> StatusPill(stringResource(R.string.tune_on_every_game), s.good)
+                        tierNotApplied -> StatusPill(stringResource(R.string.tune_saved_not_applied), s.warn, Modifier.pulseFocusRing().clickable(onClick = onReapplyTier))
+                        else -> StatusPill(stringResource(R.string.tune_applied), s.good)
                     }
                 }
             }
             val detail: @Composable () -> Unit = {
                 if (autoTdpOn) {
                     Row {
-                        Text(bias.label, style = bodyStyle(14.sp, s.inkDim), maxLines = 1)
-                        if (limitW != null) Text(" · ${fmt0(limitW)} W limit", style = bodyStyle(14.sp, s.warn, FontWeight.SemiBold), maxLines = 1)
+                        Text(autoTdpBiasLabel(bias), style = bodyStyle(14.sp, s.inkDim), maxLines = 1)
+                        if (limitW != null) Text(stringResource(R.string.tune_w_limit_fmt, fmt0(limitW)), style = bodyStyle(14.sp, s.warn, FontWeight.SemiBold), maxLines = 1)
                     }
                 } else {
-                    Text(activeTier.tagline, style = bodyStyle(14.sp, s.inkDim), maxLines = 1)
+                    Text(powerTierTagline(activeTier), style = bodyStyle(14.sp, s.inkDim), maxLines = 1)
                 }
             }
             if (roomy) {
@@ -179,12 +181,12 @@ fun LiveHeroCard(
             val metrics: @Composable () -> Unit = {
                 Row(horizontalArrangement = Arrangement.spacedBy(30.dp), verticalAlignment = Alignment.Bottom) {
                     if (autoTdpOn) {
-                        BigMetric(PerAppConfig.fpsTargetLabel(fpsTarget).filter { it.isDigit() }.ifEmpty { "Max" }, "", "fps target", big = true)
+                        BigMetric(PerAppConfig.fpsTargetLabel(fpsTarget).filter { it.isDigit() }.ifEmpty { stringResource(R.string.tune_fps_max) }, "", stringResource(R.string.tune_fps_target), big = true)
                     } else {
-                        BigMetric(snap.cpuClocksMhz.values.maxOrNull()?.let { fmt1(it / 1000f) } ?: "—", "GHz", "top CPU clock", big = true)
+                        BigMetric(snap.cpuClocksMhz.values.maxOrNull()?.let { fmt1(it / 1000f) } ?: "—", "GHz", stringResource(R.string.tune_top_cpu_clock), big = true)
                     }
-                    BigMetric(draw?.let(::fmt1) ?: "—", "W", if (snap.isDischarging) "draw" else "charging")
-                    BigMetric(snap.cpuTempC?.toString() ?: "—", "°C", "CPU · GPU ${snap.gpuTempC?.let { "$it °C" } ?: "—"}")
+                    BigMetric(draw?.let(::fmt1) ?: "—", "W", if (snap.isDischarging) stringResource(R.string.tune_draw) else stringResource(R.string.tune_charging))
+                    BigMetric(snap.cpuTempC?.toString() ?: "—", "°C", stringResource(R.string.tune_cpu_gpu_temp_fmt, snap.gpuTempC?.let { "$it °C" } ?: "—"))
                 }
             }
             val meter: @Composable (Modifier) -> Unit = { m ->
@@ -193,10 +195,10 @@ fun LiveHeroCard(
                     Spacer(Modifier.height(6.dp))
                     Text(
                         when {
-                            !snap.isDischarging -> "On the charger: the battery can't measure the draw"
-                            limitW != null && draw != null -> "Drawing ${fmt1(draw)} W against the ${bias.label} limit"
-                            draw != null -> "Drawing ${fmt1(draw)} W"
-                            else -> "Reading the draw…"
+                            !snap.isDischarging -> stringResource(R.string.tune_on_charger_msg)
+                            limitW != null && draw != null -> stringResource(R.string.tune_drawing_limit_fmt, fmt1(draw), autoTdpBiasLabel(bias))
+                            draw != null -> stringResource(R.string.tune_drawing_fmt, fmt1(draw))
+                            else -> stringResource(R.string.tune_reading_draw)
                         },
                         style = metaStyle(11.5.sp),
                         maxLines = 1,
@@ -224,27 +226,27 @@ fun LiveHeroCard(
             modifier = Modifier.fillMaxWidth().height(if (s.eclipse) 62.dp else 74.dp),
         )
         Row(Modifier.fillMaxWidth()) {
-            Text("Power · 2 min", style = labelStyle(10.sp, s.inkFaint, 0.08f))
+            Text(stringResource(R.string.tune_power_2min), style = labelStyle(10.sp, s.inkFaint, 0.08f))
             Spacer(Modifier.weight(1f))
-            Text("now", style = labelStyle(10.sp, s.inkFaint, 0.08f))
+            Text(stringResource(R.string.tune_now), style = labelStyle(10.sp, s.inkFaint, 0.08f))
         }
         if (autoTdpOn) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 // Narrow cards stretch the segments across the width so every option stays visible.
                 val narrow = maxWidth < 560.dp
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ControlRow("Target") {
+                    ControlRow(stringResource(R.string.tune_target)) {
                         PSegmented(
-                            options = fpsOptions.map { Seg(PerAppConfig.fpsTargetLabel(it).removeSuffix(" fps")) },
+                            options = fpsOptions.map { Seg(PerAppConfig.fpsTargetLabel(it).removeSuffix(" fps").let { l -> if (l == "Max") stringResource(R.string.tune_fps_max) else l }) },
                             selected = fpsOptions.indexOf(fpsTarget),
                             onSelect = { onFpsTargetChange(fpsOptions[it]) },
                             fill = narrow,
                         )
                     }
-                    ControlRow("Bias") {
+                    ControlRow(stringResource(R.string.tune_bias)) {
                         PSegmented(
                             options = AutoTdpBias.entries.map {
-                                Seg(it.label, if (showWattCaps && !narrow) "${fmt0(AutoTuneController.powerCeilingW(it).toFloat())} W" else null)
+                                Seg(autoTdpBiasLabel(it), if (showWattCaps && !narrow) "${fmt0(AutoTuneController.powerCeilingW(it).toFloat())} W" else null)
                             },
                             selected = AutoTdpBias.entries.indexOf(bias),
                             onSelect = { onBiasChange(AutoTdpBias.entries[it]) },
@@ -257,10 +259,9 @@ fun LiveHeroCard(
             Text(biasNote(bias, showWattCaps), style = metaStyle(12.sp), modifier = Modifier.padding(start = 2.dp))
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 2.dp)) {
                 Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text("Aggressive park", style = bodyStyle(14.sp, s.ink, FontWeight.SemiBold))
+                    Text(stringResource(R.string.tune_aggressive_park), style = bodyStyle(14.sp, s.ink, FontWeight.SemiBold))
                     Text(
-                        "Offlines the prime cores on heavy emulators when they aren't the limiter, and brings them " +
-                            "back the instant the frame rate dips. Bigger savings; slightly more aggressive.",
+                        stringResource(R.string.tune_aggressive_park_desc),
                         style = metaStyle(12.sp),
                     )
                 }
@@ -268,20 +269,20 @@ fun LiveHeroCard(
             }
         } else {
             Text(
-                "Pick AutoTDP below to tune every game to a frame target at the lowest power. It pins the panel " +
-                    "to its highest refresh rate and limits each game to your target instead.",
+                stringResource(R.string.tune_pick_autotdp_hint),
                 style = metaStyle(12.sp),
             )
         }
     }
 }
 
+@Composable
 private fun biasNote(bias: AutoTdpBias, showWattCaps: Boolean): String =
-    (if (showWattCaps) "Holds sustained power near ${fmt0(AutoTuneController.powerCeilingW(bias).toFloat())} W. " else "") +
+    (if (showWattCaps) stringResource(R.string.tune_bias_hold_fmt, fmt0(AutoTuneController.powerCeilingW(bias).toFloat())) else "") +
         when (bias) {
-            AutoTdpBias.EFFICIENT -> "Lowest power and quietest. Harvests clocks hard while play is smooth."
-            AutoTdpBias.BALANCED -> "Middle ground: harvests in steady play, backs off a little earlier on roughness."
-            AutoTdpBias.SMOOTH -> "Protects frames first and keeps clocks higher. Highest power and heat."
+            AutoTdpBias.EFFICIENT -> stringResource(R.string.tune_bias_efficient_desc)
+            AutoTdpBias.BALANCED -> stringResource(R.string.tune_bias_balanced_desc)
+            AutoTdpBias.SMOOTH -> stringResource(R.string.tune_bias_smooth_desc)
         }
 
 @Composable
@@ -351,14 +352,14 @@ fun ModeTiles(
 ) {
     data class Tile(val title: String, val sub: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val tier: PowerTier?)
     val tiles = listOf(
-        Tile("AutoTDP", "Tunes to your target", Icons.Rounded.ShowChart, null),
-        Tile(PowerTier.MAX.label, "Full clocks", Icons.Rounded.KeyboardDoubleArrowUp, PowerTier.MAX),
-        Tile(PowerTier.BALANCED.label, "Everyday limits", Icons.Rounded.BarChart, PowerTier.BALANCED),
-        Tile(PowerTier.POWER_SAVING.label, "Lowest clocks", Icons.Rounded.BatterySaver, PowerTier.POWER_SAVING),
-        Tile(PowerTier.CUSTOM.label, "Your own limits", Icons.Rounded.Tune, PowerTier.CUSTOM),
+        Tile("AutoTDP", stringResource(R.string.tune_autotdp_sub), Icons.Rounded.ShowChart, null),
+        Tile(powerTierLabel(PowerTier.MAX), stringResource(R.string.tier_max_tagline), Icons.Rounded.KeyboardDoubleArrowUp, PowerTier.MAX),
+        Tile(powerTierLabel(PowerTier.BALANCED), stringResource(R.string.tier_balanced_tagline), Icons.Rounded.BarChart, PowerTier.BALANCED),
+        Tile(powerTierLabel(PowerTier.POWER_SAVING), stringResource(R.string.tier_power_saving_tagline), Icons.Rounded.BatterySaver, PowerTier.POWER_SAVING),
+        Tile(powerTierLabel(PowerTier.CUSTOM), stringResource(R.string.tier_custom_tagline), Icons.Rounded.Tune, PowerTier.CUSTOM),
     )
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SectionTitle("Mode")
+        SectionTitle(stringResource(R.string.tune_mode_section))
         tiles.chunked(columns).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 row.forEach { t ->
@@ -393,9 +394,9 @@ fun ModeTiles(
 fun CpuGpuCard(policies: List<CpuPolicyInfo>, actualValues: Map<Int, Int>, snap: TelemetrySnapshot, modifier: Modifier = Modifier) {
     val s = LocalPulseStyle.current
     PCard(modifier.fillMaxWidth(), spacing = 12.dp) {
-        SectionTitle("CPU · GPU") {
+        SectionTitle(stringResource(R.string.tune_cpu_gpu_section)) {
             snap.cpuLoadPercent?.let {
-                Text("$it % load", style = metaStyle(12.sp), modifier = Modifier.padding(end = 10.dp))
+                Text(stringResource(R.string.tune_cpu_load_fmt, it), style = metaStyle(12.sp), modifier = Modifier.padding(end = 10.dp))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 snap.cpuCoreLoadsPercent.take(10).forEach { load ->
@@ -412,11 +413,11 @@ fun CpuGpuCard(policies: List<CpuPolicyInfo>, actualValues: Map<Int, Int>, snap:
         val cpu = policies.filterNot { it.isGpu }.sortedBy { it.id }
         cpu.forEachIndexed { idx, p ->
             val name = when {
-                cpu.size == 1 -> "CPU cores"
-                cpu.size == 2 -> if (idx == 0) "Main cores" else "Prime cores"
-                idx == 0 -> "Efficiency cores"
-                idx == cpu.size - 1 -> "Prime cores"
-                else -> "Performance cores"
+                cpu.size == 1 -> stringResource(R.string.tune_cores_cpu)
+                cpu.size == 2 -> if (idx == 0) stringResource(R.string.tune_cores_main) else stringResource(R.string.tune_cores_prime)
+                idx == 0 -> stringResource(R.string.tune_cores_efficiency)
+                idx == cpu.size - 1 -> stringResource(R.string.tune_cores_prime)
+                else -> stringResource(R.string.tune_cores_performance)
             }
             val curMhz = snap.cpuClocksMhz[p.id]
             val maxKhz = p.selectableMaxFreq.coerceAtLeast(1)
@@ -429,7 +430,7 @@ fun CpuGpuCard(policies: List<CpuPolicyInfo>, actualValues: Map<Int, Int>, snap:
                 value = curMhz?.let { "${fmt2(it / 1000f)} GHz" } ?: "—",
                 fraction = curMhz?.let { it * 1000f / maxKhz },
                 marker = if (capped) capFrac else null,
-                caption = if (capped) "Capped at ${(capFrac * 100).roundToInt()} %" else "Not capped",
+                caption = if (capped) stringResource(R.string.tune_capped_fmt, (capFrac * 100).roundToInt()) else stringResource(R.string.tune_not_capped),
                 secondHue = idx == cpu.size - 1 && cpu.size > 1,
             )
         }
@@ -437,12 +438,12 @@ fun CpuGpuCard(policies: List<CpuPolicyInfo>, actualValues: Map<Int, Int>, snap:
             val capMhz = (actualValues[g.id] ?: g.currentMaxFreq) / 1000
             val maxMhz = (g.selectableMaxFreq / 1000).coerceAtLeast(1)
             ClusterRow(
-                name = "GPU",
-                count = snap.gpuLoadPercent?.let { "$it % busy" } ?: "",
+                name = stringResource(R.string.tune_gpu),
+                count = snap.gpuLoadPercent?.let { stringResource(R.string.tune_gpu_busy_fmt, it) } ?: "",
                 value = snap.gpuMhz?.let { "$it MHz" } ?: "—",
                 fraction = snap.gpuMhz?.let { it.toFloat() / maxMhz },
                 marker = if (capMhz < maxMhz * 0.985f) capMhz.toFloat() / maxMhz else null,
-                caption = "Cap $capMhz MHz",
+                caption = stringResource(R.string.tune_cap_mhz_fmt, capMhz),
             )
         }
     }
@@ -486,25 +487,25 @@ fun FanCard(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             RingGauge(dutyPercent)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                SectionTitle("Fan")
+                SectionTitle(stringResource(R.string.fan_title))
                 val title = when {
-                    mode == FanController.CUSTOM && customHold == true -> "Custom · hold $targetTempC °C"
-                    mode == FanController.CUSTOM && customHold == false -> "Custom · curve"
-                    else -> FanController.labelFor(mode)
+                    mode == FanController.CUSTOM && customHold == true -> stringResource(R.string.tune_fan_custom_hold_fmt, targetTempC)
+                    mode == FanController.CUSTOM && customHold == false -> stringResource(R.string.tune_fan_custom_curve)
+                    else -> fanModeLabelShared(mode)
                 }
                 // Past 1.3 its text stops growing: Ad Astra's "Custom · curve" ended in "…" at 1.5.
                 FitText(title, style = bodyStyle(16.sp, s.ink, FontWeight.SemiBold).scaled(cappedTextScale()), minScale = FIT_MIN_SCALE / systemFontScale(), overflow = TextOverflow.Ellipsis)
                 Text(
                     when {
-                        mode == FanController.CUSTOM && customHold == false && bias < 0 -> "Quieter $bias"
-                        mode == FanController.CUSTOM && customHold == false && bias > 0 -> "Cooler +$bias"
-                        else -> "Live fan speed"
+                        mode == FanController.CUSTOM && customHold == false && bias < 0 -> stringResource(R.string.tune_fan_quieter_fmt, bias)
+                        mode == FanController.CUSTOM && customHold == false && bias > 0 -> stringResource(R.string.tune_fan_cooler_fmt, bias)
+                        else -> stringResource(R.string.tune_fan_live_speed)
                     },
                     style = metaStyle(12.5.sp),
                 )
             }
             GhostButton(
-                "Edit",
+                stringResource(R.string.tune_edit),
                 onEdit,
                 modifier = if (editFocus != null) Modifier.focusRequester(editFocus) else Modifier,
             )
@@ -535,10 +536,10 @@ fun RgbCard(settings: AppSettings, snap: TelemetrySnapshot, onEdit: () -> Unit, 
                 StickDot(right)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                SectionTitle("Joystick RGB")
-                Text(settings.rgbMode.label, style = bodyStyle(16.sp, s.ink, FontWeight.SemiBold))
+                SectionTitle(stringResource(R.string.tune_joystick_rgb))
+                Text(rgbModeLabelShared(settings.rgbMode), style = bodyStyle(16.sp, s.ink, FontWeight.SemiBold))
             }
-            GhostButton("Edit", onEdit)
+            GhostButton(stringResource(R.string.tune_edit), onEdit)
         }
         val scale: Pair<Float?, List<Color>>? = when (settings.rgbMode) {
             RgbMode.HEAT -> heatFrac to ramp

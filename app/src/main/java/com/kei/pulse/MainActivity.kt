@@ -92,6 +92,9 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val settings = viewModel.settings.collectAsStateWithLifecycle().value
+            LaunchedEffect(settings.appLanguage) {
+                com.kei.pulse.i18n.LocaleHelper.applyLanguage(this@MainActivity, settings.appLanguage)
+            }
             PulseTheme(settings = settings) {
                 // Fit the 2.0 layout to this screen (the Odin 3 / Portal draw it at 0.87).
                 com.kei.pulse.ui.v2.AdaptiveUiScale {
@@ -254,6 +257,7 @@ class MainActivity : ComponentActivity() {
                             onColorSourceChange = viewModel::setColorSource,
                             onThemeChange = viewModel::setThemeId,
                             onAccentColorChange = viewModel::setAccentColor,
+                            onLanguageChange = viewModel::setAppLanguage,
                             onTileTapBehaviorChange = { behavior ->
                                 viewModel.setTileTapBehavior(behavior) {
                                     QuickSettingsTileRefresher.requestUpdate(this@MainActivity)
