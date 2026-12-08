@@ -6,6 +6,7 @@ package com.kei.pulse.model
  */
 object DeviceLabel {
     private val socNames = mapOf(
+        "SG8275" to "Snapdragon G3x Gen 2",
         "CQ8725S" to "Dragonwing Q8",
         "QCS8550" to "Snapdragon 8 Gen 2",
         "SM8550" to "Snapdragon 8 Gen 2",
