@@ -48,6 +48,8 @@ If your device ships that service, PULSE just works. If it does not, PULSE tells
 
 ### AutoTDP — the brain
 
+On the experimental AYANEO Pocket ACE (`SG8275`, Android 13), the built-in panel is 60 Hz and AutoTDP offers only **30 and 60 FPS**. This profile does not use Odin-specific power tuning.
+
 This is the headline. **AutoTDP is a closed-loop controller that auto-tunes your CPU and GPU clocks, in real time, to hold a target FPS at the lowest power possible.** Point it at a game, give it a target (e.g. 60), and it does the rest — trimming clocks while frames are smooth, giving them back the instant a scene gets heavy, and learning each game's floor as it goes.
 
 It judges itself by **late frames**, not just the average, and remembers what each game needs (PC games inside DroidDeck are remembered one by one). On the Odin 3 family it limits average power rather than short bursts, and lowers that limit when the device gets critically hot. Frame targets are the ones your screen can really hold: 30, 40, 60 and 120 on a 120 Hz screen.

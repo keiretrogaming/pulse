@@ -12,6 +12,7 @@ open class SocDetector {
 
         // Friendly marketing names for the SoCs PULSE targets; raw codename is the fallback.
         private val FRIENDLY_NAMES = mapOf(
+            "SG8275" to "Snapdragon G3x Gen 2", // AYANEO Pocket ACE
             "CQ8725S" to "Dragonwing Q8", // AYN Odin 3
             "QCS8550" to "SD 8 Gen 2",    // Retroid Pocket 6 / AYN Thor
             "SM8750P" to "SD 8 Elite",    // AYANEO Pocket FIT Elite
