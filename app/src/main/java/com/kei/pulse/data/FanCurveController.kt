@@ -1,6 +1,7 @@
 package com.kei.pulse.data
 
 import com.kei.pulse.model.FanCurve
+import com.kei.pulse.model.FanHardware
 import com.kei.pulse.root.RootSupport
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -22,6 +23,7 @@ import kotlin.math.roundToInt
 class FanCurveController(
     private val writeDuty: (Int) -> Unit = Companion::writeDutyToDevice,
     private val readRpm: () -> Int? = Companion::readRpmFromDevice,
+    private val hardware: FanHardware = FanController.hardware,
 ) {
     var curve: FanCurve = FanCurve.DEFAULT
     var slewPerSecond: Int = FanCurve.DEFAULT_SLEW
@@ -33,6 +35,7 @@ class FanCurveController(
     @Volatile private var lastWrittenDuty: Int = -1 // -1 = nothing written yet → force the first write
 
     val appliedPercent: Int get() = appliedF.roundToInt()
+    val intendedDuty: Int get() = hardware.dutyForPercent(appliedPercent, period)
 
     /** Pick the goal % for [tempC] from the curve. At/above the thermal trip, latch a snap-to-full. */
     fun setTarget(tempC: Int) {
@@ -65,7 +68,7 @@ class FanCurveController(
                 else -> appliedF
             }
         }
-        val duty = FanCurve.percentToDuty(appliedF.roundToInt(), period)
+        val duty = intendedDuty
         if (duty != lastWrittenDuty) {
             writeDuty(duty)
             lastWrittenDuty = duty
@@ -95,7 +98,7 @@ class FanCurveController(
      * waiting for the next (slower) [slew] — the difference between an inaudible correction and a brief rev.
      */
     fun reassertCurrentDuty() {
-        val duty = FanCurve.percentToDuty(appliedF.roundToInt(), period)
+        val duty = intendedDuty
         writeDuty(duty)
         lastWrittenDuty = duty
     }

@@ -671,7 +671,7 @@ private fun detailFor(t: Tile, report: DeviceSpecs.Report?, fixed: DeviceSpecs.F
         } else {
             "Fan speed is the duty on the fan controller. The RPM sensor on these devices is unreliable, so PULSE leaves it out."
         },
-        if (live.fanRpm != null) "pwm-fan pwm1 ÷ 255, fan1_input" else "gpio5_pwm2 duty ÷ period",
+        if (live.fanRpm != null) "pwm-fan pwm1 (device-adjusted), fan1_input" else "gpio5_pwm2 duty ÷ period",
     )
 }
 

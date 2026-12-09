@@ -94,6 +94,8 @@ Same 60 fps, **33 % less power**, and a 7 °C lower peak. Late frames were too c
 
 ### Custom fan (closed-loop)
 
+On the AYANEO Pocket S Mini, PULSE reverses the firmware’s PWM scale so higher fan percentages request more cooling.
+
 PULSE drives the fan controller directly, two ways via a single **Hold a temperature** switch:
 
 - **Hold a temperature** — a PI controller holds the SoC at a temperature you pick, using the minimum fan speed needed. Quiet when it can be, full when it must be.

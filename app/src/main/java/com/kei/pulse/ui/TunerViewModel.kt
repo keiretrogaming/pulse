@@ -917,7 +917,7 @@ class TunerViewModel(
     suspend fun readFanDutyPercent(): Int? = withContext(Dispatchers.IO) {
         val duty = FanCurveController.readDutyFromDevice() ?: return@withContext null
         val period = FanCurveController.readPeriodFromDevice() ?: FanCurveController.DEFAULT_PERIOD
-        if (period <= 0) null else ((duty.toLong() * 100) / period).toInt().coerceIn(0, 100)
+        if (period <= 0) null else ((FanController.hardware.normalizedDuty(duty.toLong(), period.toLong()) * 100) / period).toInt().coerceIn(0, 100)
     }
 
     /**
@@ -958,7 +958,7 @@ class TunerViewModel(
         FanCurveController.externalControlActive = true
         try {
             for (pct in FAN_CALIBRATION_STEPS) {
-                FanCurveController.writeDutyToDevice(FanCurve.percentToDuty(pct, period))
+                FanCurveController.writeDutyToDevice(FanController.hardware.dutyForPercent(pct, period))
                 delay(FAN_CALIBRATION_SETTLE_MS)
                 samples += FanCalibrationSample(pct, FanCurveController.readRpmFromDevice() ?: 0)
             }

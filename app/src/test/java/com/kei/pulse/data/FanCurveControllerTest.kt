@@ -2,6 +2,7 @@ package com.kei.pulse.data
 
 import com.kei.pulse.model.FanCurve
 import com.kei.pulse.model.FanCurvePoint
+import com.kei.pulse.model.FanHardware
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -15,6 +16,28 @@ import org.junit.Test
  * the floor holds, and a higher slew rate ramps faster. Live writes are verified on-device.
  */
 class FanCurveControllerTest {
+    @Test fun `Pocket S Mini uses inverted duty for ramp drift correction and full cooling`() {
+        val hw = FanHardware.resolve("AYANEO", null, "PocketSmini")
+        val writes = mutableListOf<Int>()
+        val controller = FanCurveController(writeDuty = { writes += it }, hardware = hw)
+        controller.period = hw.fixedPeriod
+        controller.slew(1000)
+        assertEquals(204, writes.last())
+        controller.setTargetPercent(50)
+        controller.slew(100_000)
+        assertEquals(128, writes.last())
+        assertFalse(controller.reconcileActualDuty(128))
+        assertTrue(controller.reconcileActualDuty(255))
+        controller.reassertCurrentDuty()
+        assertEquals(128, writes.last())
+        controller.setTarget(FanCurve.THERMAL_OVERRIDE_C)
+        controller.slew(1)
+        assertEquals(0, writes.last())
+        assertEquals(255L, hw.normalizedDuty(0, 255))
+        assertEquals(0L, hw.normalizedDuty(255, 255))
+        assertEquals(255, FanHardware.resolve("AYANEO", null, "PocketACE").dutyForPercent(100, 255))
+    }
+
     private fun controller(writes: MutableList<Int>) =
         FanCurveController(writeDuty = { writes += it }, readRpm = { 4800 }).apply {
             period = 50000
