@@ -15,10 +15,12 @@ import org.junit.Test
 class DeviceProfilesTest {
 
     @Test
-    fun `Pocket ACE offers only 30 and 60 FPS through the shared AutoTDP grid`() {
+    fun `Pocket ACE and Pocket S Mini offer only 30 and 60 FPS through the shared SG8275 profile`() {
         val soc = " sg8275 "
         val profile = DeviceProfiles.forSoc(soc)
         assertEquals(DeviceProfiles.POCKET_ACE, profile)
+        assertTrue(profile.name.contains("Pocket S Mini"))
+        assertTrue(profile.a13ShellFpsOverride)
         assertEquals(listOf(30, 60), PerAppConfig.fpsTargetsFor(soc))
         assertEquals(listOf(30, 60), PerAppConfig.fpsTargetsFor(soc, listOf(60)))
         assertEquals(listOf(30, 60), PerAppConfig.fpsTargetsFor(soc, listOf(60, 120)))

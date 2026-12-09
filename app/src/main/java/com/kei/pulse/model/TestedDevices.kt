@@ -11,6 +11,6 @@ object TestedDevices {
         "Retroid" to listOf("Pocket 6", "Pocket Nova"),
         // Experimental until AYANEO's firmware bug is handled: its power driver takes a max-clock CPU floor when Android's
         // game power mode turns on (any game, DroidDeck included) and never releases it, so idle draw stays high.
-        "AYANEO" to listOf("Pocket FIT Elite (Experimental)"),
+        "AYANEO" to listOf("Pocket FIT Elite (Experimental)", "Pocket S Mini (Experimental)"),
     )
 }

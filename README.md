@@ -36,6 +36,7 @@ If your device ships that service, PULSE just works. If it does not, PULSE tells
 | **AYN Thor** (Base / Pro / Max) | Snapdragon 8 Gen 2 | `QCS8550` | Adreno 740 | 13 |
 | **Retroid Pocket Nova** / **Pocket 6** | Snapdragon 8 Gen 2 | `QCS8550` | Adreno 740 | 13 |
 | **AYANEO Pocket FIT Elite** *(experimental)* | Snapdragon 8 Elite | `SM8750P` | Adreno 830 | 16 |
+| **AYANEO Pocket S Mini** *(experimental)* | Snapdragon G3x Gen 2 | `SG8275` | Adreno A32 | 13 |
 
 > PULSE reads each device's clusters, per-core frequency ranges, and GPU power levels live from sysfs at runtime, so it adapts to whatever the hardware exposes. Other AYN and Retroid handhelds with a `PServerBinder` service may work, but the ones above are what it is tuned and tested on. The Pocket 6 was tested on earlier builds of 2.0; the AYANEO uses AYANEO's own helper instead of PServer and is still experimental.
 
@@ -48,7 +49,7 @@ If your device ships that service, PULSE just works. If it does not, PULSE tells
 
 ### AutoTDP — the brain
 
-On the experimental AYANEO Pocket ACE (`SG8275`, Android 13), the built-in panel is 60 Hz and AutoTDP offers only **30 and 60 FPS**. This profile does not use Odin-specific power tuning.
+On the experimental AYANEO Pocket ACE and Pocket S Mini (`SG8275`, Android 13), the built-in panels are 60 Hz and AutoTDP offers only **30 and 60 FPS**. This shared profile does not use Odin-specific power tuning.
 
 This is the headline. **AutoTDP is a closed-loop controller that auto-tunes your CPU and GPU clocks, in real time, to hold a target FPS at the lowest power possible.** Point it at a game, give it a target (e.g. 60), and it does the rest — trimming clocks while frames are smooth, giving them back the instant a scene gets heavy, and learning each game's floor as it goes.
 

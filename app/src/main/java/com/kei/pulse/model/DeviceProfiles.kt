@@ -257,13 +257,14 @@ object DeviceProfiles {
         holdsSessionGovernor = true,
     )
 
-    /** AYANEO Pocket ACE: SG8275, Android 13 Game Mode, and a single 60 Hz internal panel. */
+    /** AYANEO Pocket ACE / Pocket S Mini: SG8275, Android 13 Game Mode, single 60 Hz panels. */
     val POCKET_ACE = DeviceProfile(
-        name = "AYANEO Pocket ACE (Snapdragon G3x Gen 2)",
+        name = "AYANEO Pocket ACE / Pocket S Mini (Snapdragon G3x Gen 2)",
         fanReleaseMode = FanController.SMART,
         primeIsVendorFloored = false,
         appliesOdinPowerTuning = false,
         capMechanism = CapMechanism.GAME_MODE_OVERLAY,
+        a13ShellFpsOverride = true,
         panelRates = listOf(60),
         autoTdpWritesCpuMax = false,
         allowedAutoTdpTargets = setOf(30, 60),
