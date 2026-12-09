@@ -76,7 +76,7 @@ class FanController(
         // resets the Odin's duty to ~50%). The running service then slews from the floor toward the curve.
         if (mode == CUSTOM) {
             val period = FanCurveController.readPeriodFromDevice() ?: FanCurveController.DEFAULT_PERIOD
-            return ensureManualMode(FanCurve.percentToDuty(FanCurve.MIN_PERCENT, period))
+            return ensureManualMode(hardware.dutyForPercent(FanCurve.MIN_PERCENT, period))
         }
         if (!hardware.hasVendorModes) {
             // Hand the fan back to the vendor's own fan setting: stop driving it. AYANEO's app re-writes its value

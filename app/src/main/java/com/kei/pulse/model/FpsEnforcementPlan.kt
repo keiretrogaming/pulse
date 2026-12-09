@@ -69,7 +69,9 @@ object FpsEnforcementPlan {
     fun offeredTargets(profile: DeviceProfile, panelRates: List<Int>): List<Int> {
         val rates = sanitize(panelRates).ifEmpty { sanitize(profile.panelRates) }
         if (rates.isEmpty()) return emptyList()
-        return if (profile.capMechanism == CapMechanism.NONE) rates else capGrid(rates) - profile.unpacedCaps
+        val targets = if (profile.capMechanism == CapMechanism.NONE) rates else capGrid(rates) - profile.unpacedCaps
+        val allowed = profile.allowedAutoTdpTargets
+        return if (allowed == null) targets else targets.filter { it in allowed }
     }
 
     /**
@@ -97,7 +99,7 @@ object FpsEnforcementPlan {
         val rates = sanitize(panelRates)
         if (rates.isEmpty()) return Enforcement(refreshHz = null, capFps = null, targetOnly = true)
         val cap = target.takeIf {
-            profile.capMechanism != CapMechanism.NONE && it in capGrid(rates) && it !in profile.unpacedCaps
+            profile.capMechanism != CapMechanism.NONE && it in offeredTargets(profile, rates)
         }
         // A capped target runs the panel at the highest mode the cap divides: the cap does the pacing, and the
         // fastest clean scanout minimizes input latency. On a 60/120 panel that is always the max (the shipped,

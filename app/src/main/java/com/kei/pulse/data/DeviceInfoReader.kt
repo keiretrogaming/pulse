@@ -121,11 +121,12 @@ object DeviceInfoReader {
         val battery = batteryIntent(context)
         val plugged = battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1)?.takeIf { it >= 0 }?.let { it != 0 }
         val status = battery?.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val fanPeriod = if (fan.periodPath != null) r(1)?.toLongOrNull() else fan.fixedPeriod.toLong()
         return DeviceSpecs.Live(
             refreshHz = liveRefresh(context, displayCount),
             ddrCurKhz = appRead("$DDR/cur_freq")?.toLongOrNull(),
-            fanDuty = r(0)?.toLongOrNull(),
-            fanPeriod = if (fan.periodPath != null) r(1)?.toLongOrNull() else fan.fixedPeriod.toLong(),
+            fanDuty = fanPeriod?.let { period -> r(0)?.toLongOrNull()?.let { fan.normalizedDuty(it, period) } },
+            fanPeriod = fanPeriod,
             // AYN's tach reads 0 most of the time (unreliable); only a fan without vendor modes (AYANEO) has a real one.
             fanRpm = if (!fan.hasVendorModes) r(2)?.toIntOrNull() else null,
             plugged = plugged,

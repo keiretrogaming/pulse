@@ -182,6 +182,8 @@ data class DeviceProfile(
      * powersave/performance/schedutil/WALT (2026-11-27); AYN's modes leave the governor alone (Odin, measured twice).
      */
     val holdsSessionGovernor: Boolean = false,
+    /** Optional firmware-specific limit on the otherwise panel-derived AutoTDP targets. */
+    val allowedAutoTdpTargets: Set<Int>? = null,
 )
 
 object DeviceProfiles {
@@ -255,6 +257,19 @@ object DeviceProfiles {
         holdsSessionGovernor = true,
     )
 
+    /** AYANEO Pocket ACE / Pocket S Mini: SG8275, Android 13 Game Mode, single 60 Hz panels. */
+    val POCKET_ACE = DeviceProfile(
+        name = "AYANEO Pocket ACE / Pocket S Mini (Snapdragon G3x Gen 2)",
+        fanReleaseMode = FanController.SMART,
+        primeIsVendorFloored = false,
+        appliesOdinPowerTuning = false,
+        capMechanism = CapMechanism.GAME_MODE_OVERLAY,
+        a13ShellFpsOverride = true,
+        panelRates = listOf(60),
+        autoTdpWritesCpuMax = false,
+        allowedAutoTdpTargets = setOf(30, 60),
+    )
+
     /** Unknown hardware: conservative — Smart release, no watt cap/settle, and NO cap writes at all. */
     val UNKNOWN = DeviceProfile(
         name = "Unknown device",
@@ -270,6 +285,7 @@ object DeviceProfiles {
         "CQ8725S" -> ODIN3
         "QCS8550" -> SD8GEN2
         "SM8750P" -> POCKET_FIT_ELITE
+        "SG8275" -> POCKET_ACE
         else -> UNKNOWN
     }
 

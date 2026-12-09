@@ -33,8 +33,16 @@ data class FanHardware(
     val modeKey: String?,
     /** The modes PULSE offers on this fan. */
     val modes: List<FanMode>,
+    val invertedPwm: Boolean = false,
 ) {
     val hasVendorModes: Boolean get() = modeKey != null
+
+    // The Pocket S Mini tach rises as raw pwm1 falls; 0 is full fan, 255 is off.
+    fun dutyForPercent(percent: Int, period: Int): Int =
+        normalizedDuty(FanCurve.percentToDuty(percent, period).toLong(), period.toLong()).toInt()
+
+    fun normalizedDuty(duty: Long, period: Long): Long =
+        if (invertedPwm) period - duty else duty
 
     /** A mode PULSE can actually run here: without vendor modes, everything but Custom means "the vendor's fan". */
     fun normalizeMode(mode: Int): Int =
@@ -71,9 +79,11 @@ data class FanHardware(
         )
 
         /** AYANEO hardware gets its pwm-fan (the listed hwmon dir, else hwmon0); everything else, unknown included, AYN. */
-        fun resolve(manufacturer: String?, hwmonDirs: List<String>?): FanHardware =
+        fun resolve(manufacturer: String?, hwmonDirs: List<String>?, device: String? = null): FanHardware =
             if (manufacturer?.trim()?.equals("AYANEO", ignoreCase = true) == true) {
-                ayaneo(hwmonDirs.orEmpty().filter { it.startsWith("hwmon") }.minOrNull() ?: "hwmon0")
+                ayaneo(hwmonDirs.orEmpty().filter { it.startsWith("hwmon") }.minOrNull() ?: "hwmon0").copy(
+                    invertedPwm = device.equals("PocketSmini", ignoreCase = true),
+                )
             } else {
                 AYN
             }
@@ -81,7 +91,7 @@ data class FanHardware(
         /** This device's fan, decided once per process. JVM unit tests (no Build values) get [AYN]. */
         val current: FanHardware by lazy {
             runCatching {
-                resolve(android.os.Build.MANUFACTURER, java.io.File(AYANEO_HWMON_DIR).list()?.toList())
+                resolve(android.os.Build.MANUFACTURER, java.io.File(AYANEO_HWMON_DIR).list()?.toList(), android.os.Build.DEVICE)
             }.getOrDefault(AYN)
         }
     }

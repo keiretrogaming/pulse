@@ -117,7 +117,7 @@ class ForegroundAppMonitorService : Service() {
 
     /** The duty the Custom fan means to hold right now (what the slew last wrote). */
     private fun intendedFanDuty(): Int =
-        FanCurve.percentToDuty(fanCurveController.appliedPercent, fanCurveController.period)
+        fanCurveController.intendedDuty
     private var customFanSupportedCache: Boolean? = null // null = not yet probed (Odin-only node check)
     @Volatile private var customFanRunning = false
     /**
@@ -2178,7 +2178,7 @@ class ForegroundAppMonitorService : Service() {
 
         // Active cooling: drive the Custom fan. Writing fan_mode=6 RESETS the Odin's duty to a ~50% mode-init
         // default, so pin our current intended duty in the SAME command (read-first → only on drift).
-        val intendedDuty = FanCurve.percentToDuty(fanCurveController.appliedPercent, fanCurveController.period)
+        val intendedDuty = fanCurveController.intendedDuty
         fanController.ensureManualMode(intendedDuty)
         if (settings.fanSmartEnabled || targetPercent > wishedPercent) {
             // Hold-Target mode, or the thermal floor is above what the curve wants: drive the duty directly.
