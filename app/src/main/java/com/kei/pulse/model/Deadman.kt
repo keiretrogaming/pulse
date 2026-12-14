@@ -100,10 +100,15 @@ object Deadman {
         releaseFanMode: Int,
         bounceFanMode: Int,
         clearCapCommands: (String) -> List<String>,
+        kernelFanRelease: String? = null,
+        beforeVendorRelease: String? = null,
     ): List<String> = buildList {
-        if (held.customFanRunning) {
+        if (held.customFanRunning && kernelFanRelease != null) {
+            add(kernelFanRelease)
+        } else if (held.customFanRunning) {
             add(
                 "[ \"\$(settings get system fan_mode)\" = \"$VENDOR_MANUAL_FAN_MODE\" ] && { " +
+                    (beforeVendorRelease?.let { "$it; " } ?: "") +
                     "settings put system fan_mode $bounceFanMode; " +
                     "settings put system fan_mode $releaseFanMode; " +
                     "settings put system is_quick_set_performance_and_fan_enable 1; }",

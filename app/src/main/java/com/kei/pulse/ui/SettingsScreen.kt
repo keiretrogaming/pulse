@@ -244,6 +244,30 @@ fun SettingsScreen(
             }
         }
 
+        if (category == com.kei.pulse.ui.v2.SettingsCategory.GENERAL) SettingsSection(title = "Execution method") {
+            val context = androidx.compose.ui.platform.LocalContext.current
+            var method by remember { mutableStateOf(com.kei.pulse.root.ExecutionMethodStore.method) }
+            Text(
+                text = "How PULSE changes protected settings. Auto uses the device's built-in service, or root " +
+                    "(su) if there is none. Choose Root if the built-in service does not work on your rooted " +
+                    "device. Force stop and reopen PULSE after changing this.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.kei.pulse.root.ExecutionMethod.entries.forEach { choice ->
+                    com.kei.pulse.ui.v2.PulseFilterChip(
+                        selected = method == choice,
+                        onClick = {
+                            com.kei.pulse.root.ExecutionMethodStore.select(context, choice)
+                            method = choice
+                        },
+                        label = { Text(choice.label) },
+                    )
+                }
+            }
+        }
+
         if (category == com.kei.pulse.ui.v2.SettingsCategory.DIAGNOSTICS) SettingsSection(title = "Diagnostics") {
             Row(
                 modifier = Modifier.fillMaxWidth(),

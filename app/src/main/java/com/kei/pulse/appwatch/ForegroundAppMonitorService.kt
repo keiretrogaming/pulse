@@ -2334,7 +2334,9 @@ class ForegroundAppMonitorService : Service() {
             guardedOneShot("fan sleep") {
                 // AYN/Retroid only: there the fan has a power switch the vendor turns off at screen-off. AYANEO's fan has
                 // none, and its hand-back writes nothing (AYANEO's own app re-takes the fan), so there is nothing to settle.
-                if (handedBackAtMs >= 0 && FanController.hardware.statePath != null) settleFanForSleep(handedBackAtMs)
+                if (handedBackAtMs >= 0 && FanController.hardware.statePath != null && FanController.suFallback == null) {
+                    settleFanForSleep(handedBackAtMs)
+                }
             }
             finishScreenOff(settings, fanReleased, autoPaused)
         } finally {
@@ -2649,10 +2651,16 @@ class ForegroundAppMonitorService : Service() {
             com.kei.pulse.model.Deadman.restoreCommands(
                 // The fan line restores a vendor fan MODE: a fan without one (AYANEO) is re-taken by the vendor's own
                 // app within 5 s once PULSE's agent stops, so it needs nothing here.
-                held.copy(customFanRunning = held.customFanRunning && FanController.hardware.hasVendorModes),
+                held.copy(
+                    customFanRunning = held.customFanRunning &&
+                        (FanController.hardware.hasVendorModes || FanController.hardware.releaseCommand != null),
+                ),
                 releaseFanMode = releaseMode,
                 bounceFanMode = FanController.bounceModeFor(releaseMode),
-            ) { pkg -> FrameLimiter.clearCommands(capMechanism, pkg, capShellOverride) }
+                clearCapCommands = { pkg -> FrameLimiter.clearCommands(capMechanism, pkg, capShellOverride) },
+                kernelFanRelease = FanController.hardware.releaseCommand,
+                beforeVendorRelease = FanController.suFallback,
+            )
         }
         if (fired != null) deadmanReapplyPending = true
         // Re-apply only over a working root channel — over a broken one every write would fail again.

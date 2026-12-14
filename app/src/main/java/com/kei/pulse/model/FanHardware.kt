@@ -36,6 +36,20 @@ data class FanHardware(
 ) {
     val hasVendorModes: Boolean get() = modeKey != null
 
+    /** Run when PULSE stops driving a kernel fan: about two thirds speed. Null where the vendor takes the fan back. */
+    val releaseCommand: String?
+        get() = if (dutyPath.endsWith("/cur_state")) "echo $safeSpeed > $dutyPath" else null
+
+    /**
+     * With `su` the vendor's fan service may not exist (custom ROM), and then nothing takes an AYN fan back when
+     * PULSE lets go. So power it on at about two thirds speed BEFORE the vendor mode write: stock firmware overrides
+     * this at once, anything else keeps a safe speed. Null on fans without a power switch.
+     */
+    val suReleaseCommand: String?
+        get() = statePath?.let { "echo 1 > $it; echo $safeSpeed > $dutyPath" }
+
+    private val safeSpeed: Int get() = (fixedPeriod * 2 + 2) / 3
+
     /** A mode PULSE can actually run here: without vendor modes, everything but Custom means "the vendor's fan". */
     fun normalizeMode(mode: Int): Int =
         if (hasVendorModes || mode == FanController.CUSTOM) mode else FanController.SMART
@@ -70,6 +84,34 @@ data class FanHardware(
             modes = listOf(FanMode(FanController.SMART, "AYANEO"), FanMode(FanController.CUSTOM, "Custom")),
         )
 
+        /** Prints `gpio` for the AYN node, else `<dir> <max_state>` of the kernel's pwm-fan cooling device. */
+        const val DISCOVER_CMD = "if [ -e /sys/class/gpio5_pwm2/duty ]; then echo gpio; else " +
+            "for d in /sys/class/thermal/cooling_device*; do " +
+            "[ \"\$(cat \$d/type)\" = pwm-fan ] && echo \"\$d \$(cat \$d/max_state)\" && break; done; fi"
+
+        /**
+         * A custom ROM's fan: the kernel's pwm-fan cooling device (`cur_state` 0..`max_state`, no RPM, no vendor
+         * modes). The kernel's thermal control is left enabled; PULSE only re-pins its own value.
+         */
+        fun coolingDevice(dir: String, maxState: Int): FanHardware = FanHardware(
+            name = "kernel pwm-fan",
+            dutyPath = "$dir/cur_state",
+            periodPath = null,
+            fixedPeriod = maxState,
+            speedPath = "/dev/null",
+            statePath = null,
+            modeKey = null,
+            modes = listOf(FanMode(FanController.SMART, "System"), FanMode(FanController.CUSTOM, "Custom")),
+        )
+
+        /** Read [DISCOVER_CMD]'s reply; anything unrecognised means the AYN layout. */
+        fun fromDiscovery(reply: String?): FanHardware {
+            val parts = reply?.trim()?.split(' ').orEmpty()
+            val dir = parts.getOrNull(0)?.takeIf { it.startsWith("/sys/class/thermal/cooling_device") }
+            val max = parts.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
+            return if (dir != null && max != null) coolingDevice(dir, max) else AYN
+        }
+
         /** AYANEO hardware gets its pwm-fan (the listed hwmon dir, else hwmon0); everything else, unknown included, AYN. */
         fun resolve(manufacturer: String?, hwmonDirs: List<String>?): FanHardware =
             if (manufacturer?.trim()?.equals("AYANEO", ignoreCase = true) == true) {
@@ -78,11 +120,27 @@ data class FanHardware(
                 AYN
             }
 
-        /** This device's fan, decided once per process. JVM unit tests (no Build values) get [AYN]. */
-        val current: FanHardware by lazy {
+        @Volatile private var discovered: FanHardware? = null
+
+        private val firmware: FanHardware by lazy {
             runCatching {
                 resolve(android.os.Build.MANUFACTURER, java.io.File(AYANEO_HWMON_DIR).list()?.toList())
             }.getOrDefault(AYN)
+        }
+
+        /** This device's fan. JVM unit tests (no Build values) get [AYN]. */
+        val current: FanHardware get() = discovered ?: firmware
+
+        /**
+         * With `su` only (custom ROMs): look for the fan as root, since apps cannot read the thermal nodes. Blocks,
+         * so call it off the main thread. A failed call is retried next time.
+         */
+        @Synchronized
+        fun discover() {
+            if (discovered != null || firmware != AYN) return
+            if (!com.kei.pulse.root.RootExec().usingSu) return
+            com.kei.pulse.root.RootSupport.runRootCommandResult(DISCOVER_CMD)
+                .onSuccess { discovered = fromDiscovery(it) }
         }
     }
 }

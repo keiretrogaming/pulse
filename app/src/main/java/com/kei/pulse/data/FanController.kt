@@ -81,10 +81,14 @@ class FanController(
         if (!hardware.hasVendorModes) {
             // Hand the fan back to the vendor's own fan setting: stop driving it. AYANEO's app re-writes its value
             // within 5 s by itself, so nothing is written here (a write would only guess its value).
+            // A custom ROM's kernel fan may keep PULSE's last value, so leave it at a safe speed.
+            hardware.releaseCommand?.let { if (virtualMode == CUSTOM) RootSupport.runRootCommand(it) }
             virtualMode = SMART
             com.kei.pulse.data.PulseLog.d("PulseFan", "setMode($mode) on ${hardware.name}: handed to the vendor's fan")
             return true
         }
+        // Leaving Custom with `su`: set a safe speed first, in case no vendor service takes the fan back.
+        suFallback?.let { if (readMode() == CUSTOM) RootSupport.runRootCommand(it) }
         // The stock controller caches the active mode and won't re-apply when set to the
         // same direction it already cached. Bounce through a different real mode first to
         // force a reload, then set the target. Reaching Smart bounces through SILENT (low),
@@ -113,6 +117,8 @@ class FanController(
      * Returns the switch read back after the write (`"0"` when it landed).
      */
     fun switchOffForSleep(): String? {
+        // Never with `su`: without a vendor service nothing would power the fan on again at wake.
+        if (com.kei.pulse.root.RootExec().usingSu) return null
         val state = hardware.statePath ?: return null
         return RootSupport.runRootCommand(com.kei.pulse.model.SleepFan.switchOffCommand(FAN_DUTY_PATH, state))?.trim()
     }
@@ -157,6 +163,10 @@ class FanController(
         val FAN_DUTY_PATH: String get() = hardware.dutyPath
         val FAN_SPEED_PATH: String get() = hardware.speedPath
 
+        /** [com.kei.pulse.model.FanHardware.suReleaseCommand] when commands go through `su`, else null. */
+        val suFallback: String?
+            get() = hardware.suReleaseCommand?.takeIf { com.kei.pulse.root.RootExec().usingSu }
+
         /**
          * PULSE's own fan mode on a fan without a vendor mode setting (AYANEO): [CUSTOM] while PULSE drives it, else
          * [SMART] (the vendor's fan). Process-wide so every FanController instance agrees. Unused on AYN.
@@ -176,6 +186,7 @@ class FanController(
          * tach; identical interface). Self-gates off on any device without the node.
          */
         fun customFanAvailable(): Boolean {
+            com.kei.pulse.model.FanHardware.discover()
             val v = RootSupport.runRootCommand("cat $FAN_DUTY_PATH 2>/dev/null")?.trim()
             return !v.isNullOrEmpty() && v.toIntOrNull() != null
         }
