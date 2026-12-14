@@ -44,6 +44,11 @@ class RgbController(context: Context? = null) {
     /** AYANEO hardware drives its lights through AYANEO's own light settings instead ([AyaneoLights]); null elsewhere. */
     private val aya: AyaneoLights? = if (com.kei.pulse.model.DeviceLights.ayaneo) AyaneoLights(context, prefs) else null
 
+    /** A custom ROM's kernel LEDs, used only with `su` when the vendor keys are absent (see [available]). */
+    private val sysfs = SysfsLights(prefs)
+
+    @Volatile private var useSysfs = false
+
     @Volatile private var availableCached: Boolean? = null
     @Volatile private var captured = false
     @Volatile private var savedColor: String? = null
@@ -72,7 +77,12 @@ class RgbController(context: Context? = null) {
             PulseLog.d(TAG, "available=false (no root on this device)")
             return false
         }
-        val ok = availableFrom(color, enabled) ?: return false // not ready yet — re-probe on the next call
+        var ok = availableFrom(color, enabled) ?: return false // not ready yet — re-probe on the next call
+        if (!ok && com.kei.pulse.root.RootExec().usingSu) {
+            if (!sysfs.present()) return false // not latched: a failed root call looks the same as no LEDs
+            useSysfs = true
+            ok = true
+        }
         availableCached = ok
         PulseLog.d(TAG, "available=$ok (color=$color enabled=${enabled ?: "-"})")
         return ok
@@ -116,6 +126,11 @@ class RgbController(context: Context? = null) {
     fun setColor(r: Int, g: Int, b: Int) {
         aya?.let { it.show(r, g, b, AUTO_BRIGHTNESS); return }
         if (!available()) return
+        if (useSysfs) {
+            val color = (r.coerceIn(0, 255) shl 16) or (g.coerceIn(0, 255) shl 8) or b.coerceIn(0, 255)
+            sysfs.show(color, AUTO_BRIGHTNESS, color, AUTO_BRIGHTNESS)
+            return
+        }
         applyBrightness(AUTO_BRIGHTNESS)
         val hex = "#ff%02x%02x%02x".format(r.coerceIn(0, 255), g.coerceIn(0, 255), b.coerceIn(0, 255))
         writeColorPair("$hex,$hex", "setColor")
@@ -129,6 +144,10 @@ class RgbController(context: Context? = null) {
         // AYANEO has one color for both sticks: the left stick's.
         aya?.let { it.show((leftColor shr 16) and 0xFF, (leftColor shr 8) and 0xFF, leftColor and 0xFF, leftBrightness); return }
         if (!available()) return
+        if (useSysfs) {
+            sysfs.show(leftColor, leftBrightness, rightColor, rightBrightness)
+            return
+        }
         applyBrightness(1.0f)
         writeColorPair("${scaledHex(leftColor, leftBrightness)},${scaledHex(rightColor, rightBrightness)}", "setManual")
     }
@@ -157,7 +176,7 @@ class RgbController(context: Context? = null) {
      */
     fun switchLightsOnForPick() {
         aya?.let { it.switchLightsOnForPick(); return }
-        if (!available()) return
+        if (!available() || useSysfs) return
         val current = RootSupport.runRootCommand("settings get system $KEY_ENABLED")?.trim()
         val write = com.kei.pulse.model.RgbLightSwitch.onPick(current) ?: return
         // The user's own switch is captured only the first time: a later pick (after they turned the lights off with
@@ -185,6 +204,10 @@ class RgbController(context: Context? = null) {
     fun off() {
         aya?.let { it.off(); return }
         if (!available()) return
+        if (useSysfs) {
+            sysfs.off()
+            return
+        }
         restoreLightSwitch()
         // If THIS process never captured (PULSE wrote the LED then died before [off]), pull the persisted true
         // original so we still hand the LEDs back instead of stranding them on PULSE's color.

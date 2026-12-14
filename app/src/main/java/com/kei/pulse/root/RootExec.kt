@@ -22,18 +22,29 @@ class RootExec {
         }.getOrDefault(null)
     }
 
+    /** The backend [ExecutionMethodStore.method] resolves to now; null = nothing can run commands. */
+    private val backend: RootBackendKind?
+        get() = pickBackend(ExecutionMethodStore.method, pServerAvailable, XsuRoot.available, SuRoot.available)
+
     /**
-     * True when SOME root backend can run commands: AYN's PServer, else AYANEO's own xsu helper ([XsuRoot]). Gate root
-     * work on this; [pServerAvailable] names PServer specifically.
+     * True when SOME root backend can run commands: AYN's PServer, AYANEO's own xsu helper ([XsuRoot]) or a
+     * user-granted `su` ([SuRoot]). Gate root work on this; [pServerAvailable] names PServer specifically.
      */
     val rootAvailable: Boolean
-        get() = pServerAvailable || XsuRoot.available
+        get() = backend != null
+
+    /** True when commands go through a user-granted `su`. */
+    val usingSu: Boolean
+        get() = backend == RootBackendKind.SU
 
     fun executeAsRoot(cmd: String): Result<String?> {
-        if (binder == null) {
-            if (XsuRoot.available) return XsuRoot.execute(cmd)
-            return Result.failure(IllegalStateException("PServer not available"))
+        when (backend) {
+            RootBackendKind.XSU -> return XsuRoot.execute(cmd)
+            RootBackendKind.SU -> return SuRoot.execute(cmd)
+            RootBackendKind.PSERVER -> Unit
+            null -> return Result.failure(IllegalStateException("no way to run privileged commands"))
         }
+        val binder = binder ?: return Result.failure(IllegalStateException("PServer not available"))
 
         val data = Parcel.obtain()
         val reply = Parcel.obtain()

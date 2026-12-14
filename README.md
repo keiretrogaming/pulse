@@ -26,7 +26,7 @@ So I built **PULSE**.
 
 It is a per-cluster CPU/GPU tuner, a closed-loop **AutoTDP** controller that holds a target frame rate at the minimum power it can get away with, a closed-loop **Custom fan** controller, an in-game **overlay** and **Quick Access bar**, a **Device page** that reads your own unit's health and specs, and joystick **RGB** control — and it does all of it **without Magisk and without user-granted root**. It drives the device's own built-in `PServer` service to write the protected sysfs nodes, the same no-root technique pioneered by ClusterTune (see [Attribution](#license-and-attribution)).
 
-If your device ships that service, PULSE just works. If it does not, PULSE tells you it is incompatible and never asks you to root anything.
+If your device ships that service, PULSE just works. If it does not but you have already rooted it (Magisk, KernelSU or APatch), PULSE can use `su` instead (experimental). You never need to root a supported device.
 
 ## Supported devices
 
@@ -178,7 +178,7 @@ Per-game profiles that apply when you open a game and put your settings back whe
 2. **Grant two permissions** the first time PULSE asks:
    - **Usage Access** — so PULSE can tell which game is in the foreground (for per-app profiles and AutoTDP).
    - **Display over other apps** — so the OSD overlay can draw over games.
-3. **That is it — no root prompt, ever.** If your device lacks the `PServerBinder` service, PULSE will tell you it is incompatible instead.
+3. **That is it.** Supported devices never show a root prompt. Without the `PServerBinder` service, PULSE asks for `su` if the device is already rooted (experimental), and otherwise tells you it is incompatible.
 
 Requires Android 12+ (`minSdk 31`).
 
@@ -268,7 +268,7 @@ echo 6 > /sys/class/kgsl/kgsl-3d0/max_pwrlevel                # power-level inde
 chmod 444 /sys/class/kgsl/kgsl-3d0/max_pwrlevel
 ```
 
-If `PServerBinder` is absent, the app degrades gracefully and reports the device as incompatible — it never asks for or requires granted root.
+If `PServerBinder` (and AYANEO's helper) is absent, PULSE falls back to `su` when the device is already rooted, and asks for root once. Without `su`, or if you refuse, it reports the device as incompatible. With KernelSU, allow PULSE in the KernelSU manager first, then restart PULSE. On a custom ROM, Custom fan uses the kernel's `pwm-fan` control and joystick RGB uses the kernel's stick LEDs, if there are any. **Settings, General, Execution method** lets you force root, for devices whose built-in service does not work. This path is experimental and has not been tested on hardware.
 
 > **Unit note:** cpufreq nodes take a frequency in kHz; the kgsl cap takes a power-level index (0 = fastest), not a frequency. PULSE keeps every frequency in kHz internally and converts to the power-level index at the write boundary.
 
@@ -279,7 +279,7 @@ If `PServerBinder` is absent, the app degrades gracefully and reports the device
 <details>
 <summary><b>PULSE says my device is incompatible.</b></summary>
 
-Your firmware does not expose the `PServerBinder` service PULSE needs to write protected nodes without root. There is no workaround that does not involve rooting — and PULSE deliberately will not go there.
+Your firmware does not expose the `PServerBinder` service PULSE needs to write protected nodes without root. If the device is already rooted, grant PULSE root and restart it (experimental). If you refused the prompt, allow PULSE in your root manager, then force stop and reopen it.
 
 </details>
 
