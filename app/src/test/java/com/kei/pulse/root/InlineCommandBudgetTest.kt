@@ -85,9 +85,10 @@ class InlineCommandBudgetTest {
         assertTrue(fits(s))
     }
 
-    @Test fun `floor reset covers every CPU cluster`() {
-        val s = CpuFloorController.resetStatements(sd8g2.filterNot { it.isGpu })
-        listOf("policy0", "policy3", "policy7").forEach { assertTrue(it, writes(s, "$it/scaling_min_freq")) }
+    @Test fun `taking the CPU floor off covers every cluster it can raise, never the prime`() {
+        val s = CpuFloorController.dropStatements(sd8g2)
+        listOf("policy0", "policy3").forEach { assertTrue(it, writes(s, "$it/scaling_min_freq")) }
+        assertFalse(s.any { "policy7" in it })
         assertTrue(fits(s))
     }
 

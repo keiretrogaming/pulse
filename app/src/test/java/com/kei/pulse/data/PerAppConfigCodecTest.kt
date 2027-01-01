@@ -23,6 +23,31 @@ class PerAppConfigCodecTest {
     // A wrong type for a known field.
     private val badType = """{"packageName":"com.example.game","fpsTarget":"sixty"}"""
 
+    // A profile a NEWER build wrote: readable here, with fields this build doesn't know.
+    private val fromNewer = """{"packageName":"com.hg.wreckfest","profileBinding":"auto:tdp","fanMode":4,""" +
+        """"use60Hz":true,"governors":{"0":"walt","6":"walt"}}"""
+
+    @Test fun `a newer build's fields survive this build editing the profile`() {
+        val d = PerAppConfigCodec.decode(json, "[$fromNewer]")
+        val edited = d.configs.map { it.copy(fanMode = 5) }
+        val written = PerAppConfigCodec.encode(json, edited, d.kept, extraFields = d.extraFields)
+        assertTrue(written, "\"use60Hz\":true" in written)
+        assertTrue(written, "\"governors\"" in written)
+        assertEquals(5, PerAppConfigCodec.decode(json, written).configs.single().fanMode)
+    }
+
+    @Test fun `only unknown fields are carried, so a known field always takes the edited value`() {
+        val d = PerAppConfigCodec.decode(json, "[$fromNewer]")
+        val extras = d.extraFields.getValue("com.hg.wreckfest")
+        assertEquals(setOf("use60Hz", "governors"), extras.keys)
+    }
+
+    @Test fun `a removed profile's unknown fields go with it`() {
+        val d = PerAppConfigCodec.decode(json, "[$fromNewer,$good2]")
+        val written = PerAppConfigCodec.encode(json, d.configs.filterNot { it.packageName == "com.hg.wreckfest" }, d.kept, extraFields = d.extraFields)
+        assertTrue(written, "use60Hz" !in written)
+    }
+
     @Test fun `every readable entry survives one unreadable neighbour`() {
         val d = PerAppConfigCodec.decode(json, "[$good1,$badEnum,$good2]")
         assertEquals(listOf("com.unknownworlds.subnautica", "com.playdigious.loophero"), d.configs.map { it.packageName })

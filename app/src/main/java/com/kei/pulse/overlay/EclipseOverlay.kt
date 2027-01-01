@@ -402,7 +402,7 @@ internal fun EclipseTitleCard(stats: OverlayStats, els: Set<OverlayElement>, sho
             )
             if (caps) {
                 FitText(
-                    "Caps  CPU " + auto.cpuClusters.joinToString(" ") { "${it.capPercent}%" } + (auto.gpuCapPercent?.let { "   GPU $it%" } ?: "") + if (auto.primeParked) "   parked" else "",
+                    "Caps  " + auto.capsText("   ") + if (auto.primeParked) "   parked" else "",
                     style = osdMeta(10.5.sp, s.inkDim),
                     modifier = Modifier.fillMaxWidth(),
                 )

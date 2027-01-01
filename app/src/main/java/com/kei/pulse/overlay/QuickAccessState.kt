@@ -36,8 +36,12 @@ sealed interface QuickAccessAction {
     data class SetRgbColor(val color: Int) : QuickAccessAction
     data class SetOverlayEnabled(val enabled: Boolean) : QuickAccessAction
     data class SetOverlayPreset(val preset: OverlayPreset) : QuickAccessAction
-    /** Size of the Detailed or Full overlay, percent ([com.kei.pulse.model.OverlayScale]). Global. */
+    /** Size of one overlay layout, percent ([com.kei.pulse.model.OverlayScale]). Global. */
     data class SetOverlayScale(val preset: OverlayPreset, val percent: Int) : QuickAccessAction
+    /** Where [preset]'s layout group sits ([com.kei.pulse.model.OverlayPlacement]). Global. */
+    data class SetOverlayAnchor(val preset: OverlayPreset, val anchor: com.kei.pulse.model.OverlayAnchor) : QuickAccessAction
+    /** Close the bar and unlock the overlay to move it (drag, or the D-pad). Not a setting. */
+    object MoveOverlay : QuickAccessAction
     data class SetFanSmart(val enabled: Boolean) : QuickAccessAction
     /** Global system controls (set-and-leave, like the Deck) — applied directly to the device, not stored in
      *  [AppSettings]; the panel reflects the live value from telemetry. */
@@ -94,6 +98,12 @@ object QuickAccess {
             settings.copy(overlayPreset = action.preset, overlayElements = action.preset.elements)
         is QuickAccessAction.SetOverlayScale ->
             com.kei.pulse.model.OverlayScale.with(settings, action.preset, action.percent)
+        is QuickAccessAction.SetOverlayAnchor -> com.kei.pulse.model.OverlayPlacement.with(
+            settings,
+            com.kei.pulse.model.OverlayPlacement.groupOf(action.preset),
+            com.kei.pulse.model.OverlayPlacement.Spot(action.anchor),
+        )
+        QuickAccessAction.MoveOverlay -> settings // the service unlocks the overlay; nothing is saved
         is QuickAccessAction.SetFanSmart ->
             settings.copy(fanSmartEnabled = action.enabled)
         is QuickAccessAction.SetBrightness, is QuickAccessAction.SetVolume ->
@@ -125,6 +135,8 @@ object QuickAccess {
         is QuickAccessAction.SetOverlayEnabled -> "SetOverlayEnabled ${action.enabled}"
         is QuickAccessAction.SetOverlayPreset -> "SetOverlayPreset ${action.preset}"
         is QuickAccessAction.SetOverlayScale -> "SetOverlayScale ${action.preset} ${action.percent}%"
+        is QuickAccessAction.SetOverlayAnchor -> "SetOverlayAnchor ${action.preset} ${action.anchor}"
+        QuickAccessAction.MoveOverlay -> "MoveOverlay"
         is QuickAccessAction.SetFanSmart -> "SetFanSmart ${action.enabled}"
         is QuickAccessAction.SetBrightness -> "SetBrightness ${action.percent}"
         is QuickAccessAction.SetVolume -> "SetVolume ${action.percent}"
@@ -139,4 +151,12 @@ object QuickAccess {
     /** Right-docked panel width: a [fraction] of the screen, clamped to [minPx]..[maxPx] and the screen. */
     fun widthPx(screenWidthPx: Int, fraction: Float, minPx: Int, maxPx: Int): Int =
         (screenWidthPx * fraction).toInt().coerceIn(minPx, maxPx).coerceAtMost(screenWidthPx)
+}
+
+/** Which Fan mode chip Quick Access marks: the user's pick (filled), or the mode the fan runs in while PULSE holds none. */
+data class FanSelection(val index: Int, val filled: Boolean) {
+    companion object {
+        fun of(modes: List<Int>, managed: Int?, live: Int?) =
+            if (managed != null) FanSelection(modes.indexOf(managed), filled = true) else FanSelection(modes.indexOf(live), filled = false)
+    }
 }

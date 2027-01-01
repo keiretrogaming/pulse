@@ -3,8 +3,6 @@ package com.kei.pulse.overlay
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,7 +40,6 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
@@ -80,13 +77,10 @@ import kotlinx.coroutines.flow.StateFlow
 fun OverlayContent(
     statsFlow: StateFlow<OverlayStats>,
     configFlow: StateFlow<OverlayConfig>,
-    onDrag: (dx: Float, dy: Float) -> Unit,
-    onCyclePreset: () -> Unit,
-    onToggleLock: () -> Unit,
 ) {
     val stats by statsFlow.collectAsState()
     val config by configFlow.collectAsState()
-    OverlayBody(stats, config, onDrag, onCyclePreset, onToggleLock)
+    OverlayBody(stats, config)
 }
 
 /** The overlay for one stats + config snapshot (separate from the flows so it can be previewed and tested). */
@@ -94,19 +88,39 @@ fun OverlayContent(
 fun OverlayBody(
     stats: OverlayStats,
     config: OverlayConfig,
-    onDrag: (dx: Float, dy: Float) -> Unit = { _, _ -> },
-    onCyclePreset: () -> Unit = {},
-    onToggleLock: () -> Unit = {},
 ) {
     val opacity = (config.opacityPercent / 100f).coerceIn(0.4f, 1f)
     // Its text follows Android's size up to 1.3: past that its fixed slots overflowed ("°C" pushed out, "1100 MHz" cut;
     // 1.5 on the Odin 3). The overlay has its own Size setting for a bigger panel.
     com.kei.pulse.ui.v2.CappedTextScale {
         if (config.preset == OverlayPreset.COMPACT) {
-            DockedBar(stats, config, opacity, onCyclePreset, onToggleLock)
+            DockedBar(stats, config, opacity)
         } else {
-            FloatingPanel(stats, config, opacity, onDrag, onCyclePreset, onToggleLock)
+            FloatingPanel(stats, config, opacity)
         }
+    }
+}
+
+/**
+ * While the overlay is being moved (unlocked): a dashed outline in the room around it, so it is plain what moves. The
+ * drag itself is the window's (PerformanceOverlay, in screen coordinates); the move bar carries Layout / Reset / Done.
+ */
+private fun Modifier.moving(config: OverlayConfig, s: PulseStyle): Modifier {
+    if (config.locked) return this
+    val corner = when (s.cardForm) {
+        CardForm.SQUARE, CardForm.CHAMFER -> 6.dp
+        else -> 22.dp
+    }
+    return this.drawWithContent {
+        drawContent()
+        val w = 1.6.dp.toPx()
+        drawRoundRect(
+            color = s.accent,
+            topLeft = Offset(w / 2, w / 2),
+            size = Size(size.width - w, size.height - w),
+            cornerRadius = CornerRadius(corner.toPx()),
+            style = Stroke(width = w, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(8.dp.toPx(), 5.dp.toPx()))),
+        )
     }
 }
 
@@ -212,9 +226,6 @@ private fun FloatingPanel(
     stats: OverlayStats,
     config: OverlayConfig,
     opacity: Float,
-    onDrag: (dx: Float, dy: Float) -> Unit,
-    onCyclePreset: () -> Unit,
-    onToggleLock: () -> Unit,
 ) {
     val s = LocalPulseStyle.current
     val full = config.preset == OverlayPreset.FULL
@@ -226,19 +237,8 @@ private fun FloatingPanel(
         Box(
             modifier = Modifier
                 .shrinkToFit()
-                .fadedPanel(s, opacity, PaddingValues(6.dp))
-                .then(
-                    if (!config.locked) {
-                        Modifier.pointerInput(config.locked) {
-                            detectDragGestures { change, drag ->
-                                change.consume()
-                                onDrag(drag.x, drag.y)
-                            }
-                        }
-                    } else {
-                        Modifier
-                    },
-                ),
+                .moving(config, s)
+                .fadedPanel(s, opacity, PaddingValues(6.dp)),
         ) {
             Column(
                 modifier = Modifier
@@ -249,7 +249,6 @@ private fun FloatingPanel(
                 // Full is tighter: with every item on it has to fit a 468 dp tall handheld screen (Odin 3, Portal).
                 verticalArrangement = Arrangement.spacedBy(if (full && !s.eclipse && !s.crimson) 6.dp else 8.dp),
             ) {
-                if (!config.locked) UnlockedControls(onCyclePreset, onToggleLock)
                 if (full) FullPanel(stats, config.elements) else DetailedPanel(stats, config.elements)
                 // The thermal warning is always shown when tripped, regardless of which items are toggled.
                 if (isThrottling(stats.telemetry)) NotePill("THERMAL · DEVICE IS HOT", s.hot)
@@ -259,26 +258,42 @@ private fun FloatingPanel(
 }
 
 /**
- * Compact: a pill centred at the top of the screen (its window is full-width and not draggable). Every value
- * sits in a fixed-width slot, so the pill never resizes or shifts as the numbers change.
+ * Compact: a pill, by default centred at the top of the screen. Its window wraps it (2026-12-05: it used to span the
+ * screen top, so it could not move), so it can sit at any spot or be dragged, at the user's size. Every value sits in a
+ * fixed-width slot, so the pill never resizes or shifts as the numbers change.
  */
 @Composable
 private fun DockedBar(
     stats: OverlayStats,
     config: OverlayConfig,
     opacity: Float,
-    onCyclePreset: () -> Unit,
-    onToggleLock: () -> Unit,
 ) {
     val s = LocalPulseStyle.current
+    // The user's size (60–100 %): a scaled density shrinks every dp and sp together, as the panels do.
+    val base = LocalDensity.current
+    val scale = config.scalePercent / 100f
+    CompositionLocalProvider(LocalDensity provides Density(base.density * scale, base.fontScale)) {
+        CompactPill(stats, config, opacity, s)
+    }
+}
+
+@Composable
+private fun CompactPill(
+    stats: OverlayStats,
+    config: OverlayConfig,
+    opacity: Float,
+    s: PulseStyle,
+) {
     val t = stats.telemetry
     val els = config.elements
-    // Eclipse's light needs the same room on every side; the pill stays where it was.
-    val room = if (s.eclipse) PaddingValues(horizontal = 8.dp, vertical = 6.dp) else PaddingValues(top = 6.dp)
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+    // Room on every side (the top room is where the pill always sat; the rest keeps it off the bottom edge and leaves
+    // space for the move outline). Eclipse's light needs a little more beside it.
+    val room = if (s.eclipse) PaddingValues(horizontal = 8.dp, vertical = 6.dp) else PaddingValues(6.dp)
+    run {
         Row(
             modifier = Modifier
                 .shrinkToFit()
+                .moving(config, s)
                 .fadedPanel(s, opacity, room)
                 .osdFrame(s)
                 .padding(horizontal = if (s.eclipse) 16.dp else 12.dp, vertical = 6.dp),
@@ -335,7 +350,6 @@ private fun DockedBar(
                 )
             }
             if (isThrottling(t)) NotePill("THERMAL", s.hot)
-            if (!config.locked) UnlockedControls(onCyclePreset, onToggleLock, includeDrag = false)
         }
     }
 }
@@ -370,15 +384,19 @@ private fun Set<OverlayElement>.any(vararg e: OverlayElement): Boolean = e.any {
 @Composable
 private fun DetailedPanel(stats: OverlayStats, els: Set<OverlayElement>) {
     val s = LocalPulseStyle.current
+    // This panel prints the target, so it also says when the game does not hold it.
+    val holdNote = stats.autoTdp?.holdNote?.takeIf { OverlayElement.AUTOTDP in els }
     if (s.crimson) {
         CrimsonHead(stats, els, full = false)
         MetricRows(stats, els, s)
+        holdNote?.let { NotePill(it, s.warn) }
         CrimsonFoot(stats, els, showTimer = OverlayElement.SESSION_TIMER in els, caps = false)
         return
     }
     if (s.eclipse) {
         EclipseHead(stats, els, full = false)
         MetricRows(stats, els, s)
+        holdNote?.let { NotePill(it, s.warn) }
         EclipseTitleCard(stats, els, showTimer = OverlayElement.SESSION_TIMER in els)
         return
     }
@@ -411,6 +429,7 @@ private fun DetailedPanel(stats: OverlayStats, els: Set<OverlayElement>) {
         Divider(s)
     }
     MetricRows(stats, els, s)
+    holdNote?.let { NotePill(it, s.warn) }
     if (OverlayElement.AUTOTDP in els || OverlayElement.SESSION_TIMER in els) {
         FooterStrip(stats, els, s, showTimer = OverlayElement.SESSION_TIMER in els)
     }
@@ -758,13 +777,13 @@ private fun FooterStrip(stats: OverlayStats, els: Set<OverlayElement>, s: PulseS
     }
 }
 
-/** Full: what AutoTDP holds right now — per-cluster CPU caps, the GPU cap, parking and learning. */
+/** Full: what AutoTDP holds right now — the CPU limits it sets, the GPU cap, parking and learning. */
 @Composable
 private fun CapsLine(a: AutoTdpReadout, s: PulseStyle) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("CAPS", style = osdLabel(9.sp, s.inkDim))
         FitText(
-            "CPU ${a.cpuClusters.joinToString(" ") { "${it.capPercent}%" }}" + (a.gpuCapPercent?.let { " · GPU $it%" } ?: ""),
+            a.capsText(" · "),
             style = osdMeta(11.sp, if ((a.cpuClusters.minOfOrNull { it.capPercent } ?: 100) < 100) s.good else s.ink),
             modifier = Modifier.weight(1f),
             minScale = OSD_LINE_MIN_SCALE,
@@ -803,31 +822,6 @@ private fun NotePill(text: String, color: Color) {
             maxLines = 2,
         )
     }
-}
-
-@Composable
-private fun UnlockedControls(onCyclePreset: () -> Unit, onToggleLock: () -> Unit, includeDrag: Boolean = true) {
-    val s = LocalPulseStyle.current
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (includeDrag) Text(if (s.eclipse) "DRAG" else "✥ DRAG", style = osdLabel(9.sp, s.inkDim))
-        ControlChip(if (s.eclipse) "LAYOUT" else "⤢ LAYOUT", onCyclePreset)
-        ControlChip(if (s.eclipse) "LOCK" else "🔒 LOCK", onToggleLock)
-    }
-}
-
-@Composable
-private fun ControlChip(text: String, onClick: () -> Unit) {
-    val s = LocalPulseStyle.current
-    val shape = RoundedCornerShape(if (s.eclipse) 99.dp else 4.dp)
-    Text(
-        text,
-        style = osdLabel(9.sp, s.accent),
-        modifier = Modifier
-            .clip(shape)
-            .border(1.dp, s.accent.copy(alpha = 0.5f), shape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = if (s.eclipse) 9.dp else 6.dp, vertical = 3.dp),
-    )
 }
 
 @Composable
@@ -1022,9 +1016,12 @@ private fun powerValue(stats: OverlayStats): String {
     return if (stats.powerIsCharging) "⚡$v" else v
 }
 
-/** The draw turns amber while AutoTDP reports a note (over the mode's watt limit, or the chip is hot). */
+/** The draw turns amber while AutoTDP is over the mode's watt limit or the chip is hot — not for a missed fps target. */
 private fun powerColor(stats: OverlayStats, s: PulseStyle): Color =
-    if (stats.autoTdp?.note != null && !stats.powerIsCharging) s.warn else s.ink
+    if (powerFlagged(stats)) s.warn else s.ink
+
+internal fun powerFlagged(stats: OverlayStats): Boolean =
+    stats.autoTdp?.let { it.note != null && it.holdNote == null } == true && !stats.powerIsCharging
 
 // Mirrors AutoTuneController.THERMAL_C (the hard thermal trip): the pill must light when the controller
 // starts thermal-limping, not 5 °C later — keep these two in sync.

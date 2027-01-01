@@ -176,8 +176,16 @@ data class AppSettings(
     val overlayScaleDetailed: Int = OverlayScale.DEFAULT,
     /** Size of the Full overlay, percent of its designed size ([OverlayScale]). */
     val overlayScaleFull: Int = OverlayScale.DEFAULT,
+    /** Size of the Compact bar, percent of its designed size ([OverlayScale]). */
+    val overlayScaleCompact: Int = OverlayScale.DEFAULT,
+    /** Where Detailed and Full sit ([OverlayPlacement]); a dragged spot is [overlayPosX], [overlayPosY]. */
+    val overlayPanelAnchor: OverlayAnchor = OverlayAnchor.CUSTOM,
     val overlayPosX: Int = 24,
     val overlayPosY: Int = 48,
+    /** Where the Compact bar sits ([OverlayPlacement]); top centre unless the user moved it. */
+    val overlayCompactAnchor: OverlayAnchor = OverlayAnchor.TOP,
+    val overlayCompactPosX: Int = 0,
+    val overlayCompactPosY: Int = 0,
     /** Which items the overlay shows (independent of the layout preset). Defaults to the Compact bundle. */
     val overlayElements: Set<OverlayElement> = OverlayPreset.COMPACT.elements,
     // Custom fan curve (Odin 3 only). Active when the fan mode is FanController.CUSTOM; PULSE drives the

@@ -35,8 +35,8 @@ android {
         applicationId = "com.kei.pulse"
         minSdk = 31
         targetSdk = 34
-        versionCode = 317
-        versionName = "2.0.4"
+        versionCode = 322
+        versionName = "2.0.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -113,10 +113,20 @@ android {
             // Robolectric needs the merged resources (fonts, strings) for the 2.0 UI screenshot tests.
             isIncludeAndroidResources = true
             all { test ->
+                // The test classes are independent: run several JVMs side by side (a quarter of the cores, at most 6).
+                test.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 4).coerceIn(1, 6)
                 // Screenshot tests (ui/shots) run only with -Ppulse.shots=1; the normal suite skips them.
                 test.systemProperty("pulse.shots", project.findProperty("pulse.shots")?.toString() ?: "0")
                 test.systemProperty("pulse.shotsDir", rootProject.file("../docs/ui2-shots").absolutePath)
-                test.systemProperty("roborazzi.test.record", "true")
+                // They COMPARE with the saved pictures: always re-recording them could never fail. After an intended look change,
+                // save the new ones with -Ppulse.recordShots=1.
+                val recordShots = project.findProperty("pulse.recordShots")?.toString() == "1"
+                if (recordShots) {
+                    test.systemProperty("pulse.shots", "1")
+                    test.systemProperty("roborazzi.test.record", "true")
+                } else if (project.findProperty("pulse.shots")?.toString() == "1") {
+                    test.systemProperty("roborazzi.test.verify", "true")
+                }
             }
         }
     }

@@ -21,7 +21,7 @@ class DeviceSpecsTest {
         gpuModel = "Adreno830", gpuMaxMhz = "1100",
         memTotalBytes = 11_418_300L * 1024, ddrMaxKhz = 4_761_000,
         storageVendor = "SKhynix ", storageModel = "HN8T174EJKX075  ", storageRev = "X101", storageSectors = 474_349_568,
-        ufsSpec = "0x0400", ufsLifeA = "0x01", ufsLifeB = "0x01", ufsEol = "0x01",
+        ufsSpec = "0x0400", ufsLifeA = "0x01", ufsLifeB = "0x01", ufsEol = "0x01", ufsMade = "0x1224",
         displays = listOf(DisplayRaw(true, 1080, 1920, listOf(120.00001f, 60.000004f), listOf(2, 3), "QCM")),
         batteryDesignUah = 9_281_000, batteryFullUah = 10_546_000, batteryCycles = 8,
         batteryTech = "Li-ion", batteryVmaxUv = 4_500_000,
@@ -35,7 +35,7 @@ class DeviceSpecsTest {
         manufacturer = "AYANEO", model = "Pocket FIT Elite", socModel = "SM8750P",
         gpuModel = "Adreno830v2", storageModel = "HN8T274EJKX130  ", storageRev = "A100", storageSectors = 974_192_640,
         displays = listOf(DisplayRaw(true, 1080, 1920, listOf(144f, 120f, 90f, 60f), listOf(2, 3), "QCM")),
-        batteryDesignUah = 8_400_000, batteryFullUah = 9_664_000, batteryCycles = 4,
+        batteryDesignUah = 8_400_000, batteryFullUah = 9_664_000, batteryCycles = 4, ufsMade = "0x0223",
     )
 
     @Test fun deviceName_capsShortMakerAndSpacesModel() {
@@ -102,14 +102,48 @@ class DeviceSpecsTest {
         assertNull(DeviceSpecs.storageWear(null, null, null))
     }
 
-    @Test fun written_isThePreciseFigureBesideTheSteps() {
-        assertEquals("17 GB", DeviceSpecs.written(16_580_868)) // the Portal's /data, 2026-11-27
-        assertEquals("4.2 TB", DeviceSpecs.written(4_100_000_000))
-        assertEquals("12 MB", DeviceSpecs.written(11_924))
-        assertNull(DeviceSpecs.written(null))
-        val rows = DeviceSpecs.report(portal.copy(dataWrittenKb = 16_580_868)).sections.first { it.name == "Storage" }.rows
-        assertEquals("17 GB since setup", rows.first { it.label == "Written" }.value)
-        assertEquals("Nearly new: under 10 % of rated life used", rows.first { it.label == "Wear" }.value)
+    /** The Odin 3's own chip, 2026-12-26: made well before the handheld, hardly used. */
+    @Test fun storage_showsBothCountersTheWarningAndWhenTheChipWasMade() {
+        val odin = portal.copy(storageVendor = "KIOXIA  ", storageModel = "THGJFJT2T85BAT0C", ufsMade = "0x1023")
+        val rows = DeviceSpecs.report(odin).sections.first { it.name == "Storage" }.rows.associate { it.label to it.value }
+        assertEquals("October 2023", rows["Made"])
+        assertEquals("0–10 % used", rows["Wear, counter A"])
+        assertEquals("0–10 % used", rows["Wear, counter B"])
+        assertEquals("None", rows["End-of-life warning"])
+        // what a device doesn't report is a dash, never a guess
+        val silent = DeviceSpecs.report(Fixed()).sections.first { it.name == "Storage" }.rows
+        assertTrue(silent.all { it.value == null })
+    }
+
+    @Test fun storage_wearCountersInTheirTenPercentSteps() {
+        assertEquals("30–40 % used", DeviceSpecs.wearBand("0x04"))
+        assertEquals("90–100 % used", DeviceSpecs.wearBand("0x0A"))
+        assertEquals("Past its rated life", DeviceSpecs.wearBand("0x0B"))
+        for (none in listOf(null, "", "0x00", "0x0C", "garbage")) assertNull(DeviceSpecs.wearBand(none))
+        assertEquals("Warning: 80 % of its spare blocks are used", DeviceSpecs.eolWarning("0x02"))
+        assertEquals("Critical: 90 % of its spare blocks are used", DeviceSpecs.eolWarning("0x03"))
+        for (none in listOf(null, "0x00", "0x04", "garbage")) assertNull(DeviceSpecs.eolWarning(none))
+    }
+
+    @Test fun storage_manufactureDateIsMonthThenYear() {
+        assertEquals("October 2023", DeviceSpecs.ufsMade("0x1023"))
+        assertEquals("Oct 2023", DeviceSpecs.ufsMade("0x1023", short = true))
+        assertEquals("January 2024", DeviceSpecs.ufsMade(" 0x0124 "))
+        // The other four, 2026-12-26: Portal and AYANEO (SK hynix), Nova (YMTC), Duo (SK hynix)
+        assertEquals(
+            listOf("December 2024", "February 2023", "March 2026", "August 2021"),
+            listOf("0x1224", "0x0223", "0x0326", "0x0821").map { DeviceSpecs.ufsMade(it) },
+        )
+        // not filled in, or no month there is: nothing is shown
+        for (none in listOf(null, "", "0x0000", "0x1323", "0x0A23", "0x102", "garbage")) assertNull(none, DeviceSpecs.ufsMade(none))
+    }
+
+    @Test fun storage_theCountersInOneSentence() {
+        assertEquals("Both of the chip's wear counters read 0–10 % used", DeviceSpecs.wearSentence("0x01", "0x01"))
+        assertEquals("The chip's wear counters read 0–10 % used (A) and 30–40 % used (B)", DeviceSpecs.wearSentence("0x01", "0x04"))
+        assertEquals("The chip's wear counter reads 50–60 % used", DeviceSpecs.wearSentence("0x06", "0x00"))
+        assertEquals("The chip's wear counter reads past its rated life", DeviceSpecs.wearSentence(null, "0x0B"))
+        assertNull(DeviceSpecs.wearSentence("0x00", null))
     }
 
     @Test fun battery_healthIsShownAsReadEvenAbove100() {
@@ -202,7 +236,7 @@ class DeviceSpecsTest {
         assertNull(DeviceSpecs.usbSpeed("UNKNOWN"))
         assertEquals("6.6.87", DeviceSpecs.kernelVersion("6.6.87-android15-8-maybe-dirty-4k"))
         val r = DeviceSpecs.report(portal)
-        assertEquals(2, r.totalRows - r.totalRead) // the panel maker, and "written" (not in this fixture)
+        assertEquals(1, r.totalRows - r.totalRead) // the panel maker
     }
 
     @Test fun unreadableDevice_showsDashesNotGuesses() {

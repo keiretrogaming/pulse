@@ -21,6 +21,8 @@ import kotlinx.coroutines.delay
 import com.kei.pulse.data.PerAppConfigStorage
 import com.kei.pulse.data.PerformanceRepository
 import com.kei.pulse.data.PowerEstimator
+import com.kei.pulse.appwatch.GameSession
+import com.kei.pulse.data.SessionLock
 import com.kei.pulse.data.SettingsStorage
 import com.kei.pulse.model.PerAppConfig
 import kotlinx.coroutines.flow.flowOf
@@ -36,6 +38,7 @@ import com.kei.pulse.model.PowerTier
 import com.kei.pulse.model.ProfileStateResolver
 import com.kei.pulse.model.ProfileSource
 import com.kei.pulse.model.TileInteractionBehavior
+import com.kei.pulse.model.TilePlan
 import com.kei.pulse.model.TunerState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -46,6 +49,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -60,6 +65,8 @@ class TunerViewModel(
     // Context-aware (AppContainer's instance) so the Thor's dual-internal-display detection works for the
     // manual refresh control too; the context-less default keeps tests/legacy constructions on the legacy path.
     private val refreshRateController: RefreshRateController = RefreshRateController(),
+    private val governorController: GovernorController = GovernorController(),
+    private val game: GameSession = GameSession.None,
 ) : ViewModel() {
 
     private val edits = MutableStateFlow<Map<Int, Int>>(emptyMap())
@@ -165,10 +172,14 @@ class TunerViewModel(
     // --- System controls (fan + resolution) -------------------------------------------
     private val fanController = FanController()
     private val displayController = DisplayController()
-    private val governorController = GovernorController()
     private val gpuFloorController = GpuFloorController()
     private val cpuFloorController = CpuFloorController()
-    private val telemetryReader = TelemetryReader()
+    // AYANEO also reads its mode's GPU limit, for the Tune card (every other device: the same reads as before).
+    private val telemetryReader by lazy {
+        TelemetryReader(
+            readsVendorGpuLimit = com.kei.pulse.model.DeviceProfiles.forSoc(repository.socModel()).followsVendorModes,
+        )
+    }
 
     private val _governor = MutableStateFlow<String?>(null)
     val governor: StateFlow<String?> = _governor
@@ -332,7 +343,9 @@ class TunerViewModel(
             // starts the watcher; the game binds when the user returns to it (PULSE's own UI is neutral), seconds later, so
             // that bind snapshots the tier, not stock. The main screen's "saved but not applied" notice is the backstop.
             if (enabled) {
-                if (_autoTdpDefault.value) releaseManualCapsToStock() else applyTier(_activeTier.value)
+                // The fan mode master off put aside is back: show it without waiting for the next screen refresh.
+                settingsStorage.settings.first().managedFanMode?.let { _fanMode.value = it }
+                if (_autoTdpDefault.value) startAutoTdp() else applyTier(_activeTier.value)
             }
             onSaved()
         }
@@ -347,7 +360,7 @@ class TunerViewModel(
             // pinned values. Releasing here fixes Custom→AutoTDP leaving scaling_max_freq chmod-444-locked
             // (CPU stuck at the Custom cap, e.g. 3.28 GHz, with the "current values" readout frozen).
             if (enabled) {
-                releaseManualCapsToStock()
+                startAutoTdp()
             } else {
                 // Disabling hands the clocks back to the active manual tier. Enabling RELEASED the caps to
                 // stock, so disabling must RE-APPLY the tier — otherwise the clocks stay wide open (e.g. a
@@ -401,20 +414,23 @@ class TunerViewModel(
         viewModelScope.launch { settingsStorage.persistRgbManualTarget(target) }
     }
 
-    /** Reopen every cluster + GPU to full and restore stock writability (unlock manual `chmod 444` caps). */
+    private suspend fun startAutoTdp() = changeMode(TilePlan.Mode.AUTO_TDP) {
+        releaseManualCapsToStock()
+        say(TilePlan.Mode.AUTO_TDP)
+    }
+
+    /**
+     * Reopen every cluster + GPU to the system's own clocks and restore stock writability (unlock manual `chmod 444` caps):
+     * full clocks, or AYANEO's current mode caps there ([com.kei.pulse.data.PerformanceRepository.stockClocks]). AutoTDP
+     * takes the clocks: the manual floors are released with the caps (and come back when AutoTDP is switched off, via
+     * applyTier on the active tier).
+     */
     private suspend fun releaseManualCapsToStock() {
-        val policies = state.value.policies
-        if (policies.isEmpty()) return
-        val full = policies.associate { it.id to it.selectableMaxFreq }
-        repository.applyValues(
-            policies = policies,
-            selectedValues = full,
-            isReset = true,
-            appliedDisplayProfileId = ProfileStateResolver.MANUAL_PROFILE_ID,
-            // AutoTDP takes the clocks: the manual floors are released with the caps (and come back when
-            // AutoTDP is switched off, via applyTier on the active tier).
-            floors = com.kei.pulse.model.FloorPlan.Apply.Release,
-        )
+        if (state.value.policies.isEmpty()) return
+        repository.releaseForAutoTdp()
+        perAppConfigStorage?.retargetRestore {
+            it.retargetedToOpenClocks(repository.openClocks(), repository.stockGovernor(it.governor))
+        }
     }
 
     /** Set the global default AutoTDP FPS target (per-app bindings can override it). */
@@ -530,18 +546,8 @@ class TunerViewModel(
                     ?.let { perAppConfigStorage.persistBatteryCapacityWh(it) }
             }
         }
-        // When a named profile is applied (not a tier/manual slot), clear the highlighted tier.
-        viewModelScope.launch {
-            state.collect { snap ->
-                val lastApplied = snap.lastAppliedDisplayProfileId
-                if (lastApplied != null &&
-                    lastApplied != ProfileStateResolver.MANUAL_PROFILE_ID &&
-                    _activeTier.value != PowerTier.CUSTOM
-                ) {
-                    _activeTier.value = PowerTier.CUSTOM
-                }
-            }
-        }
+        // The mode shown is the SAVED one (below), never guessed from what was applied last: the Stock hand-back when PULSE
+        // goes off, a Stock game and a sleep setup all apply a setup too, and each of them turned the mode into Custom here.
         // Keep the settings-backed UI state in sync with the persisted settings, so a change made ELSEWHERE
         // (the QS tile, and now the Quick Access bar) reflects in the app UI without a restart. Without this,
         // turning AutoTDP off elsewhere left the tiers locked; the bar's global fps edit showed stale in the
@@ -596,37 +602,50 @@ class TunerViewModel(
         }
     }
 
+    /**
+     * Save the mode and its side controls. A mode switch passes what it switched TO: the flows it would otherwise read can
+     * change while it runs (they mirror the saved settings, still the old mode's until this has run), and a preset saved as
+     * Custom overwrites the user's own setup (2026-12-26: Balanced, PULSE off and on -> Custom, its Power Target gone).
+     */
+    private suspend fun saveTuning(
+        tier: PowerTier = _activeTier.value,
+        controls: SideControlState = currentSideControls(),
+        // _governor holds the raw kernel name; the option's label is what is saved, so it finds its chip again.
+        governorLabel: String? = GovernorController.optionForGovernor(_governor.value)?.label,
+    ) {
+        settingsStorage.persistTuningState(
+            powerTargetEnabled = controls.powerTargetEnabled,
+            powerTargetPercent = controls.powerTargetPercent,
+            powerTargetCpuOnly = controls.powerTargetCpuOnly,
+            gpuLocked = controls.gpuLocked,
+            gpuFloorPercent = controls.gpuFloorPercent,
+            cpuFloorPercent = controls.cpuFloorPercent,
+            activeTierLabel = tier.label,
+            primeCoreBoostLimited = controls.primeCoreBoostLimited,
+        )
+        // Snapshot the tuning knobs only while Custom is the active tier. Preset applies set
+        // the tier to the preset before calling this, so they can't overwrite the Custom
+        // memory — which is exactly what lets cycling back to Custom restore it intact.
+        if (tier == PowerTier.CUSTOM) {
+            settingsStorage.persistCustomTuning(
+                CustomTuning(
+                    powerTargetEnabled = controls.powerTargetEnabled,
+                    powerTargetPercent = controls.powerTargetPercent,
+                    powerTargetCpuOnly = controls.powerTargetCpuOnly,
+                    gpuLocked = controls.gpuLocked,
+                    gpuFloorPercent = controls.gpuFloorPercent,
+                    cpuFloorPercent = controls.cpuFloorPercent,
+                    primeCoreBoostLimited = controls.primeCoreBoostLimited,
+                    governorLabel = governorLabel,
+                ),
+            )
+        }
+    }
+
     private fun persistTuning() {
         viewModelScope.launch {
-            settingsStorage.persistTuningState(
-                powerTargetEnabled = _powerTargetEnabled.value,
-                powerTargetPercent = _powerTargetPercent.value,
-                powerTargetCpuOnly = _powerTargetCpuOnly.value,
-                gpuLocked = _gpuLocked.value,
-                gpuFloorPercent = _gpuFloorPercent.value,
-                cpuFloorPercent = _cpuFloorPercent.value,
-                activeTierLabel = _activeTier.value.label,
-                primeCoreBoostLimited = _primeCoreBoostLimited.value,
-            )
-            // Snapshot the tuning knobs only while Custom is the active tier. Preset applies set
-            // the tier to the preset before calling this, so they can't overwrite the Custom
-            // memory — which is exactly what lets cycling back to Custom restore it intact.
-            if (_activeTier.value == PowerTier.CUSTOM) {
-                settingsStorage.persistCustomTuning(
-                    CustomTuning(
-                        powerTargetEnabled = _powerTargetEnabled.value,
-                        powerTargetPercent = _powerTargetPercent.value,
-                        powerTargetCpuOnly = _powerTargetCpuOnly.value,
-                        gpuLocked = _gpuLocked.value,
-                        gpuFloorPercent = _gpuFloorPercent.value,
-                        cpuFloorPercent = _cpuFloorPercent.value,
-                        primeCoreBoostLimited = _primeCoreBoostLimited.value,
-                        // _governor holds the raw kernel name; store the option label so it
-                        // round-trips back to an OPTIONS entry on restore.
-                        governorLabel = GovernorController.optionForGovernor(_governor.value)?.label,
-                    ),
-                )
-            }
+            saveTuning()
+            landOnEditedCustom()
         }
     }
 
@@ -646,46 +665,40 @@ class TunerViewModel(
     }
 
     private fun applyPowerTarget(percent: Int) {
-        viewModelScope.launch { applyPowerTargetValues(percent) }
+        viewModelScope.launch { SessionLock.mutex.withLock { applyPowerTargetValues(percent) } }
     }
 
     /**
      * Compute + apply the Power Target's CPU caps (GPU left at full range when CPU-only) and persist them as the
      * Custom map. Suspends so callers can sequence it — e.g. restoring a Power-Target-governed Custom needs the
-     * target re-applied in order, not fired-and-forgotten.
+     * target re-applied in order, not fired-and-forgotten. [partOfCustom]: it came with picking Custom, which has a message
+     * of its own; only a failure is said here. False = the limits didn't hold.
      */
-    private suspend fun applyPowerTargetValues(percent: Int) {
+    private suspend fun applyPowerTargetValues(percent: Int, partOfCustom: Boolean = false): Boolean {
         val snapshot = state.value
-        if (snapshot.policies.isEmpty()) return
-        // Shared with the Quick Access bar's live apply — one math, one behavior (PowerTargetMathTest pins it).
-        val values = com.kei.pulse.model.PowerTargetMath.capsForPercent(
-            snapshot.policies,
-            percent,
-            cpuOnly = _powerTargetCpuOnly.value,
-        )
+        if (snapshot.policies.isEmpty()) return true
         edits.value = emptyMap()
-        val result = repository.applyValues(
+        val result = repository.applyPowerTarget(
             policies = snapshot.policies,
-            selectedValues = values,
-            isReset = percent >= 100,
-            appliedDisplayProfileId = ProfileStateResolver.MANUAL_PROFILE_ID,
-            persistAsCustom = true,
+            percent = percent,
+            cpuOnly = _powerTargetCpuOnly.value,
             // GitHub #24: the slider used to leave the GPU floor at its slowest level on every tap (the
             // apply widens it and nothing re-pinned). The chips still shown as set must still hold.
             floors = com.kei.pulse.model.FloorPlan.Apply.Hold(com.kei.pulse.model.FloorPlan.Held.of(currentSideControls())),
         )
         result.onSuccess { outcome ->
             _activeTier.value = PowerTier.CUSTOM
-            transientMessage.value = if (outcome.verificationPassed) {
-                "Power target set to $percent%"
-            } else {
-                buildVerificationFailureMessage(snapshot, outcome.actualValues, outcome.commandOutput)
+            if (!outcome.verificationPassed) {
+                transientMessage.value = limitsDidNotHold(snapshot, outcome.actualValues, outcome.commandOutput)
+            } else if (!partOfCustom) {
+                transientMessage.value = "Power target set to $percent%"
             }
             transientError.value = null
         }.onFailure { throwable ->
             transientError.value = throwable.message ?: "Failed to set power target"
         }
         reapplyGpuLock()
+        return result.getOrNull()?.verificationPassed == true
     }
 
     private val _fanMode = MutableStateFlow<Int?>(null)
@@ -714,6 +727,7 @@ class TunerViewModel(
                 val gov: String?,
                 val rr: Int?,
                 val customFan: Boolean,
+                val scale: Int?,
             )
             val snap = withContext(Dispatchers.IO) {
                 Snap(
@@ -723,8 +737,11 @@ class TunerViewModel(
                         ?.let { governorController.readGovernor(it) },
                     rr = refreshRateController.readPeak(),
                     customFan = FanController.customFanAvailable(),
+                    scale = displayController.readScale(),
                 )
             }
+            // Android keeps a changed render scale through a reboot: show what the screen runs at (GitHub #41).
+            if (snap.scale != null) _resolutionScale.value = snap.scale
             // Custom never writes a vendor fan_mode, so the readback can't show it — reflect the persisted
             // Custom selection directly (Odin only) so the chip stays selected and the editor survives a
             // relaunch. Everywhere else, trust the live vendor readback.
@@ -743,24 +760,45 @@ class TunerViewModel(
 
     fun setGovernor(option: GovernorOption) {
         viewModelScope.launch {
-            val chosen = withContext(Dispatchers.IO) {
-                governorController.setGovernor(state.value.policies, option)
+            // Never into a game's hand-back: written during its check, it was logged as a failed restore (2026-12-26).
+            val chosen = SessionLock.mutex.withLock {
+                val set = withContext(Dispatchers.IO) {
+                    governorController.setGovernor(state.value.policies, option)
+                }
+                if (set != null) _governor.value = set
+                // A manual chip pick while in Custom is remembered, so cycling back restores it.
+                if (set != null && _activeTier.value == PowerTier.CUSTOM) {
+                    saveTuning()
+                    landOnEditedCustom()
+                }
+                set
             }
-            if (chosen != null) _governor.value = chosen
-            // A manual chip pick while in Custom is remembered, so cycling back restores it.
-            if (chosen != null && _activeTier.value == PowerTier.CUSTOM) persistTuning()
             transientMessage.value =
                 if (chosen != null) "CPU governor: ${option.label}" else "Couldn't set governor"
             transientError.value = null
         }
     }
 
+    /**
+     * The panel's rate outside games. While a game runs, or was left a moment ago, it is where that game's end lands: written
+     * at once, the game ran at it, and its end put the old rate back while this page still showed the pick (2026-12-26).
+     */
     fun setRefreshRate(hz: Int) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { refreshRateController.setRate(hz) }
-            _refreshRate.value = hz
-            transientMessage.value = "Refresh rate set to ${hz}Hz"
-            transientError.value = null
+            val waits: Boolean
+            val set = SessionLock.mutex.withLock {
+                waits = game.running() && landOnRefresh(hz)
+                waits || withContext(Dispatchers.IO) { refreshRateController.setRate(hz) }.also { if (it) landOnRefresh(hz) }
+            }
+            // The screen shows the rate only if it was really set (2.0.5 showed it even when the write failed).
+            if (set) {
+                _refreshRate.value = hz
+                transientMessage.value =
+                    if (waits && !game.beingLeft()) "${hz}Hz is set. This game keeps its own." else "Refresh rate set to ${hz}Hz"
+                transientError.value = null
+            } else {
+                transientError.value = "Couldn't set the refresh rate to ${hz}Hz"
+            }
         }
     }
 
@@ -851,6 +889,11 @@ class TunerViewModel(
 
     fun setFanMode(mode: Int, onSaved: () -> Unit = {}) {
         viewModelScope.launch {
+            if (!com.kei.pulse.model.MasterGate.pickReachesDevice(settingsStorage.settings.first())) {
+                settingsStorage.persistManagedFanMode(mode)
+                transientMessage.value = "Fan mode saved for when PULSE is on"
+                return@launch
+            }
             val ok = withContext(Dispatchers.IO) { fanController.setMode(mode) }
             // Custom drives the PWM curve and never writes a vendor fan_mode, so reflect the chosen mode
             // directly — reading back the live value would still show Smart/etc. and the chip wouldn't stick.
@@ -976,8 +1019,14 @@ class TunerViewModel(
                 transientError.value = "Couldn't read display size"
                 return@launch
             }
-            withContext(Dispatchers.IO) { displayController.applyScale(native, percent) }
-            _resolutionScale.value = percent
+            val (ok, now) = withContext(Dispatchers.IO) {
+                displayController.applyScale(native, percent) to displayController.readScale()
+            }
+            if (now != null) _resolutionScale.value = now else if (ok) _resolutionScale.value = percent
+            if (!ok) {
+                transientError.value = "The render scale didn't change"
+                return@launch
+            }
             transientMessage.value = if (percent >= 100) {
                 "Resolution reset to native"
             } else {
@@ -987,116 +1036,125 @@ class TunerViewModel(
         }
     }
 
+    private val modeChange = Mutex()
+    private var modePicks = 0
+
+    /**
+     * Mode changes run one at a time, and only the newest of those waiting runs. Custom takes about 2 s (limits, floors,
+     * governor, then the save); a mode picked meanwhile finished first, and Custom then put itself back on the device, on the
+     * screen and in the settings (2026-12-26: 10 of 12 tries on the Thor and the Duo). Never while the watcher enters or
+     * leaves a game ([SessionLock]): its hand-back of the mode from before the game landed on top of the pick.
+     *
+     * With a game running (PULSE on the Thor's second screen, or left a moment ago) the watcher makes the change instead, as
+     * it does for the tile: written from here, the pick ran UNDER the game (Power Saving's governor and a 295 MHz GPU in an
+     * AutoTDP game, until it was left). True = it did.
+     */
+    private suspend fun changeMode(mode: TilePlan.Mode, change: suspend () -> Unit): Boolean {
+        val pick = ++modePicks
+        modeChange.withLock {
+            if (pick != modePicks) return false
+            val here = !game.running() && SessionLock.mutex.withLock {
+                val free = !game.running() // one may have started while this waited
+                if (free && pick == modePicks) change()
+                free
+            }
+            if (here || pick != modePicks) return false
+            edits.value = emptyMap()
+            val outcome = game.pick(mode)
+            if (outcome != TilePlan.Outcome.FAILED) mode.tier?.let { _activeTier.value = it }
+            say(mode, outcome)
+            return true
+        }
+    }
+
+    /** What came of a pick, in the tile's own words. A game that is being left has nothing to keep. */
+    private fun say(mode: TilePlan.Mode, outcome: TilePlan.Outcome = TilePlan.Outcome.APPLIED) {
+        val failed = outcome == TilePlan.Outcome.FAILED
+        val keeps = outcome == TilePlan.Outcome.GAME_KEEPS_OWN && !game.beingLeft()
+        val said = TilePlan.note(mode, if (failed || keeps) outcome else TilePlan.Outcome.APPLIED, _autoTdpFpsTarget.value)
+        transientMessage.value = said.takeUnless { failed }
+        transientError.value = said.takeIf { failed }
+    }
+
+    /** The same for the panel's rate. False = no game's end is waiting. */
+    private suspend fun landOnRefresh(hz: Int): Boolean =
+        perAppConfigStorage?.retargetRestore { it.copy(refreshRateHz = hz, refreshWasUnset = false, refreshPicked = true) } == true
+
+    /** A game whose hand-back is still to come (it follows PULSE's page by 2 to 8 s) lands on [tier] instead. */
+    private suspend fun landOn(tier: PowerTier) {
+        perAppConfigStorage?.retargetRestore { it.retargetedTo(tier) }
+    }
+
+    /** Custom edited here: a game that was entered in Custom hands back Custom as it is now, not as it was. */
+    private suspend fun landOnEditedCustom() {
+        if (_activeTier.value == PowerTier.CUSTOM && !_autoTdpDefault.value) landOn(PowerTier.CUSTOM)
+    }
+
     fun applyTier(tier: PowerTier, onApplied: (String) -> Unit = {}) {
-        val snapshot = state.value
+        viewModelScope.launch {
+            if (changeMode(TilePlan.Mode.of(tier)) { switchTo(tier, onApplied) }) onApplied(tier.label)
+        }
+    }
+
+    private suspend fun switchTo(tier: PowerTier, onApplied: (String) -> Unit) {
         if (tier == PowerTier.CUSTOM) {
             // Switching to Custom restores the user's last manual setup: the saved frequency map
             // (max-side caps incl. Power Target / manual / prime boost) plus the tuning knobs that
             // a preset apply clears or releases (Power Target toggle, GPU lock/floor, CPU floor).
-            viewModelScope.launch {
-                val tuning = settingsStorage.customTuning.first()
-                val result = repository.restoreCustomValues()
-                edits.value = emptyMap()
-                _activeTier.value = PowerTier.CUSTOM
-                // Restore every Custom side-control from the saved tuning via the unit-tested resolver
-                // (a saved field with no mapping there is a restoration bug, not a silent drop).
-                applySideControls(TierTransition.afterCustomRestore(tuning))
-                // A Power-Target-governed Custom must actually RE-APPLY the target, not just restore the saved
-                // value map — otherwise the prior preset's CPU freqs keep showing in the current-values readout
-                // until the PT slider is nudged (the reported bug). Mirrors the slider path, and re-persists the
-                // reduced map so any stale saved values self-heal.
-                if (tuning.powerTargetEnabled) applyPowerTargetValues(tuning.powerTargetPercent)
-                reapplyCustomSideControls(tuning)
-                // Restore the governor the user last set in Custom (if any).
-                tuning.governorLabel?.let { label ->
-                    GovernorController.OPTIONS.firstOrNull { it.label == label }?.let { option ->
-                        val chosen = withContext(Dispatchers.IO) {
-                            governorController.setGovernor(state.value.policies, option)
-                        }
-                        if (chosen != null) _governor.value = chosen
-                    }
-                }
-                persistTuning()
-                result.onSuccess {
-                    transientMessage.value = "Restored Custom"
-                    transientError.value = null
-                }
-                onApplied(PowerTier.CUSTOM.label)
-            }
-            return
-        }
-        if (snapshot.policies.isEmpty()) {
+            val tuning = settingsStorage.customTuning.first()
+            val result = repository.restoreCustomValues()
+            edits.value = emptyMap()
             _activeTier.value = PowerTier.CUSTOM
-            persistTuning()
+            // Restore every Custom side-control from the saved tuning via the unit-tested resolver
+            // (a saved field with no mapping there is a restoration bug, not a silent drop).
+            applySideControls(TierTransition.afterCustomRestore(tuning))
+            // A Power-Target-governed Custom must actually RE-APPLY the target, not just restore the saved
+            // value map — otherwise the prior preset's CPU freqs keep showing in the current-values readout
+            // until the PT slider is nudged (the reported bug). Mirrors the slider path, and re-persists the
+            // reduced map so any stale saved values self-heal.
+            val held = !tuning.powerTargetEnabled || applyPowerTargetValues(tuning.powerTargetPercent, partOfCustom = true)
+            reapplyCustomSideControls(tuning)
+            // Restore the governor the user last set in Custom (if any).
+            tuning.governorLabel?.let { label ->
+                GovernorController.OPTIONS.firstOrNull { it.label == label }?.let { option ->
+                    val chosen = withContext(Dispatchers.IO) {
+                        governorController.setGovernor(state.value.policies, option)
+                    }
+                    if (chosen != null) _governor.value = chosen
+                }
+            }
+            val governor = tuning.governorLabel ?: GovernorController.optionForGovernor(_governor.value)?.label
+            saveTuning(PowerTier.CUSTOM, TierTransition.afterCustomRestore(tuning), governor)
+            landOn(PowerTier.CUSTOM)
+            if (held && result.isSuccess) say(TilePlan.Mode.CUSTOM)
+            onApplied(PowerTier.CUSTOM.label)
             return
         }
-        // Presets drive the CPU. Max/Balanced leave the GPU at full for gaming; only Power
-        // Saving eases the GPU back a notch (for media / light play).
-        val powerSaving = tier == PowerTier.POWER_SAVING
-        val cpuSorted = snapshot.policies.filterNot { it.isGpu }.sortedBy { it.id }
-        val primePolicyId = cpuSorted.lastOrNull()?.id
-        val values = snapshot.policies.associate { policy ->
-            val factor = when {
-                policy.isGpu && !powerSaving -> 1.0
-                policy.isGpu -> tier.gpuFactor
-                else -> tier.cpuFactor
-            }
-            val target = (policy.selectableMaxFreq * factor).toInt()
-            var snapped = policy.supportedFrequencies.minByOrNull { kotlin.math.abs(it - target) }
-                ?: policy.selectableMaxFreq
-            // Power Saving: limit the Prime cluster below its non-sustainable turbo bin
-            if (powerSaving && !policy.isGpu && policy.id == primePolicyId) {
-                val freqs = policy.supportedFrequencies
-                val noTurbo = freqs.getOrNull(freqs.size - 2) ?: freqs.last()
-                snapped = minOf(snapped, noTurbo)
-            }
-            policy.id to snapped
-        }
+        val before = currentSideControls()
         edits.value = emptyMap()
-        viewModelScope.launch {
-            val result = repository.applyValues(
-                policies = snapshot.policies,
-                selectedValues = values,
-                isReset = tier == PowerTier.MAX,
-                appliedDisplayProfileId = ProfileStateResolver.MANUAL_PROFILE_ID,
-                // A preset releases the side controls (TierTransition.afterPreset clears their flags below).
-                floors = com.kei.pulse.model.FloorPlan.Apply.Release,
-            )
-            result.onSuccess { outcome ->
-                edits.value = emptyMap()
-                _activeTier.value = tier
-                // A preset is governed by the tier, so it CLEARS every Custom side-control (Power Target,
-                // GPU lock + floor, CPU floor, prime-boost limit). The cleared UI state is now the single
-                // unit-tested source of truth (TierTransition.afterPreset), so a clear can't silently be
-                // forgotten here again — that was the prime-boost Known Bug. Device releases are unchanged:
-                // the CPU floor is released on the node below (the cap apply writes only scaling_max, never
-                // the non-prime scaling_min the floor raised), and the GPU lock is re-evaluated by
-                // reapplyGpuLock() at the end of this apply.
-                applySideControls(TierTransition.afterPreset(currentSideControls()))
-                withContext(Dispatchers.IO) { cpuFloorController.setFloor(snapshot.policies, 0) }
-                // Re-assert the preset's smart-default governor (the vendor daemon resets it).
-                // Governors respect scaling_max_freq, so the caps just applied still hold.
-                tier.governorLabel?.let { label ->
-                    GovernorController.OPTIONS.firstOrNull { it.label == label }?.let { option ->
-                        val chosen = withContext(Dispatchers.IO) {
-                            governorController.setGovernor(snapshot.policies, option)
-                        }
-                        if (chosen != null) _governor.value = chosen
-                    }
-                }
-                persistTuning()
-                transientMessage.value = if (outcome.verificationPassed) {
-                    "Applied ${tier.label}"
-                } else {
-                    buildVerificationFailureMessage(snapshot, outcome.actualValues, outcome.commandOutput)
-                }
+        // The one tier apply, shared with the tile, Quick Access and a game's profile (clocks, floors, governor). Tune had
+        // its own copy, which left the prime's minimum where it stood when PULSE started (2026-12-26: Power Saving holds
+        // the CPU AT its minimum, so the same mode ran at another speed depending on where it was picked).
+        repository.applyTier(tier).onSuccess { outcome ->
+            edits.value = emptyMap()
+            _activeTier.value = tier
+            // A preset is governed by the tier, so it CLEARS every Custom side-control (Power Target, GPU lock + floor, CPU
+            // floor, prime-boost limit): TierTransition.afterPreset is the one tested place that says so.
+            val controls = TierTransition.afterPreset(before)
+            applySideControls(controls)
+            saveTuning(tier, controls)
+            landOn(tier)
+            if (outcome.verificationPassed) {
+                say(TilePlan.Mode.of(tier))
+            } else {
+                transientMessage.value = limitsDidNotHold(state.value, outcome.actualValues, outcome.commandOutput)
                 transientError.value = null
-                onApplied(tier.label)
-            }.onFailure { throwable ->
-                transientError.value = throwable.message ?: "Failed to apply ${tier.label}"
             }
-            reapplyGpuLock()
+            onApplied(tier.label)
+        }.onFailure { throwable ->
+            transientError.value = throwable.message ?: "Failed to apply ${tier.label}"
         }
+        reapplyGpuLock()
     }
 
     /** The seven Custom side-control flags as a pure snapshot (input to [TierTransition.afterPreset]). */
@@ -1172,23 +1230,34 @@ class TunerViewModel(
 
         viewModelScope.launch {
             val appliedProfile = ProfileStateResolver.preferredProfileForCurrentValues(state)
-            val applyResult = repository.applyValues(
-                policies = state.policies,
-                selectedValues = state.currentValues,
-                isReset = appliedProfile?.id == ProfileStateResolver.STOCK_PROFILE_ID,
-                appliedDisplayProfileId = appliedProfile?.id ?: ProfileStateResolver.MANUAL_PROFILE_ID,
-                // A pure manual apply (no profile matched) is the user's Custom setup — snapshot it.
-                persistAsCustom = appliedProfile == null,
-                // The lock was already re-pinned after this apply (reapplyGpuLock below); the FLOOR was not,
-                // so its chip stayed lit over a widened node. Both now come back through the one contract.
-                floors = com.kei.pulse.model.FloorPlan.Apply.Hold(com.kei.pulse.model.FloorPlan.Held.of(currentSideControls())),
-            )
+            val applyResult = SessionLock.mutex.withLock {
+                repository.applyValues(
+                    policies = state.policies,
+                    selectedValues = state.currentValues,
+                    isReset = appliedProfile?.id == ProfileStateResolver.STOCK_PROFILE_ID,
+                    appliedDisplayProfileId = appliedProfile?.id ?: ProfileStateResolver.MANUAL_PROFILE_ID,
+                    // A pure manual apply (no profile matched) is the user's Custom setup — snapshot it.
+                    persistAsCustom = appliedProfile == null,
+                    // The lock was already re-pinned after this apply (reapplyGpuLock below); the FLOOR was not,
+                    // so its chip stayed lit over a widened node. Both now come back through the one contract.
+                    floors = com.kei.pulse.model.FloorPlan.Apply.Hold(com.kei.pulse.model.FloorPlan.Held.of(currentSideControls())),
+                ).also { applied ->
+                    // Before the lock is free: a watcher waiting for it hands back the game's old limits next. Limits set by
+                    // hand are the saved Custom now. A saved setup isn't, so its own limits are the landing.
+                    if (applied.isFailure) return@also
+                    if (appliedProfile == null) {
+                        landOnEditedCustom()
+                    } else {
+                        perAppConfigStorage?.retargetRestore { it.copy(values = state.currentValues, reapplyTier = null) }
+                    }
+                }
+            }
             applyResult.onSuccess { outcome ->
                 edits.value = emptyMap()
                 transientMessage.value = if (outcome.verificationPassed) {
                     buildAppliedMessage(appliedProfile, outcome.commandOutput)
                 } else {
-                    buildVerificationFailureMessage(state, outcome.actualValues, outcome.commandOutput)
+                    limitsDidNotHold(state, outcome.actualValues, outcome.commandOutput)
                 }
                 transientError.value = null
             }.onFailure { throwable ->
@@ -1399,9 +1468,21 @@ class TunerViewModel(
         viewModelScope.launch { settingsStorage.persistOverlayOpacity(opacity) }
     }
 
-    /** The Detailed or Full overlay's size; the showing overlay follows within a tick. */
+    /** One overlay layout's size; the showing overlay follows within a tick. */
     fun setOverlayScale(preset: com.kei.pulse.model.OverlayPreset, percent: Int) {
         viewModelScope.launch { settingsStorage.persistOverlayScale(preset, percent) }
+    }
+
+    /** Where [preset]'s layout group sits; the showing overlay follows within a tick. */
+    fun setOverlayAnchor(preset: com.kei.pulse.model.OverlayPreset, anchor: com.kei.pulse.model.OverlayAnchor) {
+        val group = com.kei.pulse.model.OverlayPlacement.groupOf(preset)
+        viewModelScope.launch { settingsStorage.persistOverlaySpot(group, com.kei.pulse.model.OverlayPlacement.Spot(anchor)) }
+    }
+
+    /** [preset]'s layout group back to its default spot (Compact top centre, a panel top-left). */
+    fun resetOverlayPosition(preset: com.kei.pulse.model.OverlayPreset) {
+        val group = com.kei.pulse.model.OverlayPlacement.groupOf(preset)
+        setOverlayAnchor(preset, com.kei.pulse.model.OverlayPlacement.defaultAnchor(group))
     }
 
     fun refreshLiveState() {
@@ -1437,7 +1518,8 @@ class TunerViewModel(
         return commandOutput?.takeIf { it.isNotBlank() }?.let { "$base | log: ${it.take(120)}" } ?: base
     }
 
-    private fun buildVerificationFailureMessage(
+    /** The handheld runs other limits than the ones just set: said plainly here, the numbers go to the log. */
+    private fun limitsDidNotHold(
         state: TunerState,
         actualValues: Map<Int, Int>,
         commandOutput: String?,
@@ -1448,8 +1530,11 @@ class TunerViewModel(
             "C${policy.id} requested ${formatFrequency(requested)}, " +
                 "actual ${formatFrequency(actual, boosted = actual > policy.selectableMaxFreq)}"
         }
-        val base = "Apply did not stick: $summary"
-        return commandOutput?.takeIf { it.isNotBlank() }?.let { "$base | log: ${it.take(120)}" } ?: base
+        com.kei.pulse.data.PulseLog.w(
+            "PulseXition",
+            "limits did not hold: $summary" + commandOutput?.takeIf { it.isNotBlank() }?.let { " | ${it.take(120)}" }.orEmpty(),
+        )
+        return "The handheld didn't keep these limits. Try again, or restart it if that doesn't help."
     }
 
     companion object {
@@ -1463,11 +1548,14 @@ class TunerViewModel(
             settingsStorage: SettingsStorage,
             perAppConfigStorage: PerAppConfigStorage? = null,
             refreshRateController: RefreshRateController = RefreshRateController(),
+            game: GameSession = GameSession.None,
         ): ViewModelProvider.Factory {
             return object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                    return TunerViewModel(repository, settingsStorage, perAppConfigStorage, refreshRateController) as T
+                    return TunerViewModel(
+                        repository, settingsStorage, perAppConfigStorage, refreshRateController, game = game,
+                    ) as T
                 }
             }
         }

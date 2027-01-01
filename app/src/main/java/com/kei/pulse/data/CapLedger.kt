@@ -33,14 +33,18 @@ object CapLedger {
     fun orphans(recorded: Set<String>, boundPackage: String?): List<String> =
         (recorded - setOfNotNull(boundPackage)).filter { it.isNotBlank() }.sorted()
 
-    /** Record [pkg] as capped. Call BEFORE the device write, so a crash mid-write still leaves a trace. */
+    /**
+     * Record [pkg] as capped. Call BEFORE the device write, so a crash mid-write still leaves a trace. `commit()`, not
+     * `apply()`: apply saves in the background, so a process that died right after the cap write could lose the record
+     * (2.0.5; 2026-12-21 review). One tiny file write per game entry.
+     */
     fun note(context: Context, pkg: String) {
         if (pkg.isBlank()) return
         runCatching {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val current = read(prefs)
             if (pkg in current) return
-            prefs.edit().putStringSet(KEY, current + pkg).apply()
+            prefs.edit().putStringSet(KEY, current + pkg).commit()
         }
     }
 

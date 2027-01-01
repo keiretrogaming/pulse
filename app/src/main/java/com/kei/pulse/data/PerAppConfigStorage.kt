@@ -2,6 +2,7 @@ package com.kei.pulse.data
 
 import android.content.Context
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
@@ -58,7 +59,9 @@ class PerAppConfigStorage(private val context: Context) {
                 keptLogged = true // once per process — the draw tracker writes this list every ~30 s in-game
                 com.kei.pulse.data.PulseLog.w("PulseStore", "${decoded.kept.size} per-app profile(s) unreadable by this build — kept as-is")
             }
-            preferences[configsKey] = PerAppConfigCodec.encode(json, transform(decoded.configs), decoded.kept, replacedPackages)
+            preferences[configsKey] = PerAppConfigCodec.encode(
+                json, transform(decoded.configs), decoded.kept, replacedPackages, decoded.extraFields,
+            )
         }
     }
 
@@ -109,9 +112,17 @@ class PerAppConfigStorage(private val context: Context) {
         }
     }
 
-    val enabled: Flow<Boolean> = context.perAppDataStore.data.map { preferences ->
-        preferences[enabledKey] ?: false
-    }
+    /**
+     * "Use per-game profiles". Never touched = on as soon as a profile exists (an old version could save one without
+     * turning it on, and it applied), so only the user's own Off is off.
+     */
+    val enabled: Flow<Boolean> = context.perAppDataStore.data.map(::perAppOn)
+
+    private fun perAppOn(preferences: Preferences): Boolean =
+        preferences[enabledKey] ?: PerAppConfigCodec.decode(json, preferences[configsKey]).configs.isNotEmpty()
+
+    /** The user turned "Use per-game profiles" off. Not the opposite of [enabled]: with no profile yet, that is just false. */
+    val switchedOff: Flow<Boolean> = context.perAppDataStore.data.map { preferences -> preferences[enabledKey] == false }
 
     /** Whether the watcher shows a toast + notification update on every profile switch. */
     val switchNotices: Flow<Boolean> = context.perAppDataStore.data.map { preferences ->
@@ -128,9 +139,23 @@ class PerAppConfigStorage(private val context: Context) {
         PerAppConfigCodec.decode(json, preferences[configsKey]).configs
     }
 
-    val restoreState: Flow<PerAppRestoreState?> = context.perAppDataStore.data.map { preferences ->
-        preferences[restoreKey]
-            ?.let { raw -> runCatching { json.decodeFromString<PerAppRestoreState>(raw) }.getOrNull() }
+    /**
+     * The profiles that APPLY: none while the switch is off. Off used to keep applying every saved one (and stopped
+     * AutoTDP, the fan, the overlay and Quick Access instead); [configs] still has them all for the Games page.
+     */
+    val activeConfigs: Flow<List<PerAppConfig>> = context.perAppDataStore.data.map { preferences ->
+        if (perAppOn(preferences)) PerAppConfigCodec.decode(json, preferences[configsKey]).configs else emptyList()
+    }
+
+    val restoreState: Flow<PerAppRestoreState?> = context.perAppDataStore.data.map(::restorePoint)
+
+    private fun restorePoint(preferences: Preferences): PerAppRestoreState? = preferences[restoreKey]
+        ?.let { raw -> runCatching { json.decodeFromString<PerAppRestoreState>(raw) }.getOrNull() }
+
+    /** Back to "never touched". For tests. */
+    @androidx.annotation.VisibleForTesting
+    internal suspend fun forgetSwitch() {
+        context.perAppDataStore.edit { preferences -> preferences.remove(enabledKey) }
     }
 
     suspend fun persistEnabled(enabled: Boolean) {
@@ -159,5 +184,19 @@ class PerAppConfigStorage(private val context: Context) {
                 preferences[restoreKey] = json.encodeToString(state)
             }
         }
+    }
+
+    /**
+     * Change where leaving the current game lands. Does nothing when no game is waiting to be left; true = it did. One edit,
+     * so a game left meanwhile stays left: a landing written back after it would come back at the next start.
+     */
+    suspend fun retargetRestore(change: suspend (PerAppRestoreState) -> PerAppRestoreState): Boolean {
+        var moved = false
+        context.perAppDataStore.edit { preferences ->
+            val before = restorePoint(preferences) ?: return@edit
+            preferences[restoreKey] = json.encodeToString(change(before))
+            moved = true
+        }
+        return moved
     }
 }

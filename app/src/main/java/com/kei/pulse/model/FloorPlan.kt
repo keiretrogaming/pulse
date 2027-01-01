@@ -79,6 +79,19 @@ object FloorPlan {
         held.cpuFloorPercent > 0 && (applyWasReset || afterReboot)
 
     /**
+     * Must leaving a game's own mode hand the clocks back? Its caps, its GPU pin, or a CPU floor it raised: with only the
+     * last one nothing was released, and the floor stayed on at home while PULSE showed none.
+     */
+    fun releaseOwed(heldFreqs: Map<Int, Int>, pin: GpuPin, cpuFloorRaised: Boolean): Boolean =
+        heldFreqs.isNotEmpty() || pin != GpuPin.None || cpuFloorRaised
+
+    /**
+     * Does a tier apply take the CPU floor off? Only one PULSE holds ([ambientHeld]): under the AutoTDP default the saved
+     * percent is remembered, not applied, and lowering the minimum would erase the vendor's own in-game floor.
+     */
+    fun tierDropsCpuFloor(ambient: Held): Boolean = ambient.cpuFloorPercent > 0
+
+    /**
      * The `min_pwrlevel` the node must read once [pin] has been executed against a ceiling of [capLevel] —
      * the expectation for the post-pin readback (a pin that did not stick is a restore-miss, not a silent
      * success). Null = not checkable (ceiling unknown for a lock).
@@ -88,6 +101,25 @@ object FloorPlan {
         GpuPin.LockToCap -> capLevel
         is GpuPin.Floor -> pin.level
     }
+
+    /**
+     * Make sure the node really holds [want] after an apply, and return what it holds (null = unreadable).
+     *
+     * PULSE keeps `min_pwrlevel` read-only so the vendor can't raise the GPU's floor. An apply opens it for an instant,
+     * and the Thor's launch boost, which fires on the same app switch, sometimes wrote 0 (top speed) right then: the lock
+     * closed behind it and the GPU could not slow down until PULSE's next apply (2026-12-21, seen at a game exit).
+     */
+    fun settleMinLevel(want: Int, read: () -> Int?, write: (Int) -> Unit): Int? {
+        var got = read() ?: return null
+        repeat(SETTLE_TRIES) {
+            if (got == want) return got
+            write(want)
+            got = read() ?: return null
+        }
+        return got
+    }
+
+    private const val SETTLE_TRIES = 3
 
     /** What to do with the GPU's `min_pwrlevel` once the apply has widened it. */
     sealed interface GpuPin {

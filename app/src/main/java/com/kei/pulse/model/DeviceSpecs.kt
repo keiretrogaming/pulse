@@ -54,8 +54,8 @@ object DeviceSpecs {
         val ufsLifeA: String? = null,
         val ufsLifeB: String? = null,
         val ufsEol: String? = null,
-        /** The data partition's lifetime kilobytes written (f2fs), or null. */
-        val dataWrittenKb: Long? = null,
+        /** The month the chip itself was made, "0x1023" = October 2023. See [ufsMade]. */
+        val ufsMade: String? = null,
         val displays: List<DisplayRaw> = emptyList(),
         val batteryDesignUah: Long? = null,
         val batteryFullUah: Long? = null,
@@ -234,6 +234,12 @@ object DeviceSpecs {
                     "/sys/block/sda/device/vendor, model",
                     "Maker and part number, as the storage chip reports them.",
                 ),
+                Row(
+                    "Made",
+                    ufsMade(f.ufsMade),
+                    "ufshc device_descriptor/manufacturing_date",
+                    "When the chip itself was made, often a while before the device. An old chip that is also well worn in a new device may have been used before.",
+                ),
                 Row("Standard", ufsVersion(f.ufsSpec)?.let { "UFS $it" }, "ufshc device_descriptor/specification_version", "The UFS version the chip declares."),
                 Row(
                     "Capacity",
@@ -244,16 +250,22 @@ object DeviceSpecs {
                     "The chip's size class, worked out from its main storage area. The rest holds the system's own partitions.",
                 ),
                 Row(
-                    "Wear",
-                    storageWear(f.ufsLifeA, f.ufsLifeB, f.ufsEol)?.let { "${it.word}: ${it.used.replaceFirstChar { c -> c.lowercase() }}" },
-                    "ufshc health_descriptor/life_time_estimation_a, _b",
-                    "UFS chips report their own wear only in 10 % steps; PULSE shows the more worn of the two counters.",
+                    "Wear, counter A",
+                    wearBand(f.ufsLifeA),
+                    "ufshc health_descriptor/life_time_estimation_a",
+                    "UFS chips count their own wear, only in 10 % steps, on two counters. What each one covers is up to the maker.",
                 ),
                 Row(
-                    "Written",
-                    written(f.dataWrittenKb)?.let { "$it since setup" },
-                    "/sys/fs/f2fs/<data>/lifetime_write_kbytes",
-                    "Everything written to the data partition since the device was set up or last reset, counted by the filesystem.",
+                    "Wear, counter B",
+                    wearBand(f.ufsLifeB),
+                    "ufshc health_descriptor/life_time_estimation_b",
+                    "The second counter. The two don't add up: the more worn one is what counts.",
+                ),
+                Row(
+                    "End-of-life warning",
+                    eolWarning(f.ufsEol),
+                    "ufshc health_descriptor/eol_info",
+                    "Raised by the chip itself when its spare blocks run low.",
                 ),
                 Row("Firmware", clean(f.storageRev), "/sys/block/sda/device/rev", "The storage chip's own firmware revision."),
             ),
@@ -445,14 +457,38 @@ object DeviceSpecs {
         return StorageWear(step, health, word, used)
     }
 
-    /** "17 GB", "4.2 TB" (decimal units, as storage is sold) from the filesystem's lifetime kilobytes written. */
-    fun written(kb: Long?): String? {
-        val bytes = kb?.takeIf { it >= 0 }?.times(1024) ?: return null
+    /** One UFS life counter as its 10 % step: "0x04" -> "30–40 % used". Null when the chip doesn't report it (0). */
+    fun wearBand(raw: String?): String? = when (val step = hexOrDec(raw)) {
+        in 1..10 -> "${(step!! - 1) * 10}–${step * 10} % used"
+        11 -> "Past its rated life"
+        else -> null
+    }
+
+    /** Both life counters in one sentence, without its full stop; null when neither reads. */
+    fun wearSentence(lifeA: String?, lifeB: String?): String? {
+        val a = wearBand(lifeA)?.replaceFirstChar { it.lowercase() }
+        val b = wearBand(lifeB)?.replaceFirstChar { it.lowercase() }
         return when {
-            bytes >= 1_000_000_000_000L -> String.format(Locale.US, "%.1f TB", bytes / 1e12)
-            bytes >= 1_000_000_000L -> "${group(Math.round(bytes / 1e9))} GB"
-            else -> "${group(Math.round(bytes / 1e6))} MB"
+            a != null && a == b -> "Both of the chip's wear counters read $a"
+            a != null && b != null -> "The chip's wear counters read $a (A) and $b (B)"
+            else -> (a ?: b)?.let { "The chip's wear counter reads $it" }
         }
+    }
+
+    /** The UFS pre-end-of-life flag: "None", or how far the chip's spare blocks are used up. */
+    fun eolWarning(raw: String?): String? = when (hexOrDec(raw)) {
+        1 -> "None"
+        2 -> "Warning: 80 % of its spare blocks are used"
+        3 -> "Critical: 90 % of its spare blocks are used"
+        else -> null
+    }
+
+    /** When the chip was made: UFS stores the month and the year as digits, "0x1023" -> "October 2023" ("Oct 2023" [short]). */
+    fun ufsMade(raw: String?, short: Boolean = false): String? {
+        val digits = raw?.trim()?.lowercase()?.removePrefix("0x")?.takeIf { Regex("[0-9]{4}").matches(it) } ?: return null
+        val month = digits.take(2).toInt().takeIf { it in 1..12 } ?: return null
+        val style = if (short) java.time.format.TextStyle.SHORT else java.time.format.TextStyle.FULL
+        return "${java.time.Month.of(month).getDisplayName(style, Locale.US)} 20${digits.drop(2)}"
     }
 
     /** Battery health from the fuel gauge (charge_full ÷ charge_full_design). Above 100 % is shown as read. */

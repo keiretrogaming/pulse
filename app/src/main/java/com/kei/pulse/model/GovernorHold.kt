@@ -21,6 +21,21 @@ object GovernorHold {
         }.toMap()
     }
 
+    /** PULSE's scaler, and the one AYANEO's Balanced mode writes. */
+    const val WALT = "walt"
+    private const val SCHEDUTIL = "schedutil"
+
+    /**
+     * The governor to run between games while PULSE is on ([DeviceProfile.waltBetweenGames], the owner's choice
+     * 2026-12-21): [WALT] in place of schedutil where the kernel ([available]) has it. Anything else is a mode the user
+     * picked on AYANEO's button (Eco's powersave, Max's performance) and stays.
+     */
+    fun betweenGames(governor: String?, available: List<String>): String? =
+        if (governor == SCHEDUTIL && WALT in available) WALT else governor
+
+    /** The live governors after closing PULSE's hand-back: something was read, and no cluster is still on [WALT]. */
+    fun handedBack(live: Collection<String?>): Boolean = live.any { it != null } && live.none { it == WALT }
+
     /** Log the first put-back of a session and then every 20th (a vendor that fights every step must not flood the log). */
     fun shouldLog(count: Int): Boolean = count >= 1 && (count - 1) % 20 == 0
 }

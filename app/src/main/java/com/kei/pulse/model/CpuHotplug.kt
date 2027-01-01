@@ -30,6 +30,10 @@ object CpuHotplug {
         return offlineCores(parts[0], parts[1])
     }
 
+    /** How many cores a cluster's `related_cpus` names: `0 1 2 3 4 5`, as every handheld here writes it, or `0-5`. */
+    fun coreCount(relatedCpus: String?): Int =
+        relatedCpus.orEmpty().split(Regex("\\s+")).flatMap(::parse).distinct().size
+
     /** The kernel's CPU-list format: `0-7`, `0-4,7`. Malformed or absurd input parses as nothing. */
     private fun parse(raw: String?): List<Int> =
         raw.orEmpty().split(',').filter { it.isNotBlank() }.flatMap { token ->

@@ -55,10 +55,12 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -251,8 +253,10 @@ private fun Hood(
                 val tiles = @Composable { t: Tile, m: Modifier ->
                     HoodTileFor(t, report, fixed, live, selected == t, { selected = t }, m)
                 }
+                // Taller with a large text size, or the tiles' last lines are cut off; the page scrolls.
+                val grow = LocalDensity.current.fontScale.coerceAtLeast(1f)
                 if (maxWidth >= 600.dp) {
-                    Row(Modifier.fillMaxWidth().height(276.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.fillMaxWidth().height(276.dp * grow), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         tiles(Tile.BATTERY, Modifier.weight(0.36f).fillMaxHeight())
                         Column(Modifier.weight(0.64f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -268,11 +272,11 @@ private fun Hood(
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         tiles(Tile.BATTERY, Modifier.fillMaxWidth())
-                        Row(Modifier.fillMaxWidth().height(128.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(Modifier.fillMaxWidth().height(128.dp * grow), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             tiles(Tile.STORAGE, Modifier.weight(1f).fillMaxHeight())
                             tiles(Tile.CHARGING, Modifier.weight(1f).fillMaxHeight())
                         }
-                        Row(Modifier.fillMaxWidth().height(128.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(Modifier.fillMaxWidth().height(128.dp * grow), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             tiles(Tile.DISPLAY, Modifier.weight(1f).fillMaxHeight())
                             tiles(Tile.COOLING, Modifier.weight(1f).fillMaxHeight())
                         }
@@ -375,6 +379,16 @@ private fun TileFoot(left: String, right: String? = null) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(left, style = bodyStyle(12.sp, if (right == null) s.ink else s.inkDim), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         if (right != null) Text(right, style = bodyStyle(12.sp, s.ink), maxLines = 1)
+    }
+}
+
+/** The first of [options] (longest first) that fits the tile: a narrow screen or a large text size gets a shorter line, not a cut one. */
+@Composable
+private fun TileFootThatFits(options: List<String>) {
+    val measurer = rememberTextMeasurer()
+    val style = bodyStyle(12.sp, LocalPulseStyle.current.ink)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        TileFoot(options.firstOrNull { measurer.measure(it, style, maxLines = 1).size.width <= constraints.maxWidth } ?: options.last())
     }
 }
 
@@ -484,8 +498,9 @@ private fun HealthBar(b: DeviceSpecs.Battery, modifier: Modifier = Modifier) {
 private fun ColumnScope.StorageBody(report: DeviceSpecs.Report?, fixed: DeviceSpecs.Fixed?) {
     val s = LocalPulseStyle.current
     val w = report?.storage
-    // The chip only counts wear in 10 % steps, so the headline is a word ("Nearly new"), the step sits beside the
-    // meter, and the exact figure is what the filesystem has written since setup.
+    // The chip only counts wear in 10 % steps, so the headline is a word ("Nearly new") and the step sits beside the meter.
+    // No "written since setup": the file system's counter read less than the space in use on five of six handhelds
+    // (2026-12-26). It is only saved on a clean shutdown.
     Headline(w?.word ?: "Not reported", if (w == null) s.inkDim else s.ink)
     if (w != null) {
         val color = s.healthColor(w.health)
@@ -507,8 +522,12 @@ private fun ColumnScope.StorageBody(report: DeviceSpecs.Report?, fixed: DeviceSp
         }
     }
     Spacer(Modifier.weight(1f))
-    val written = DeviceSpecs.written(fixed?.dataWrittenKb)
-    TileFoot(written?.let { "$it written since setup" } ?: report?.storageLine ?: "—")
+    TileFootThatFits(
+        listOfNotNull(
+            DeviceSpecs.ufsMade(fixed?.ufsMade)?.let { "Made in $it" },
+            DeviceSpecs.ufsMade(fixed?.ufsMade, short = true)?.let { "Made $it" },
+        ).ifEmpty { listOf(report?.storageLine ?: "—") },
+    )
 }
 
 @Composable
@@ -622,21 +641,21 @@ private fun detailFor(t: Tile, report: DeviceSpecs.Report?, fixed: DeviceSpecs.F
     }
     Tile.STORAGE -> {
         val w = report?.storage
-        val written = DeviceSpecs.written(fixed?.dataWrittenKb)
-        val writtenText = written?.let { " The exact figure is what's been written: $it since setup, counted by the filesystem." } ?: ""
+        val more = DeviceSpecs.ufsMade(fixed?.ufsMade)?.let { " It was made in $it." }.orEmpty()
         Detail(
             "Storage wear",
             when {
-                w == null -> "This storage chip doesn't report its wear." + writtenText
-                else -> "The storage chip counts its own wear, but only in 10 % steps: ${w.used.replaceFirstChar { it.lowercase() }}." +
-                    writtenText +
+                w == null -> "This storage chip doesn't report its wear.$more"
+                else -> DeviceSpecs.wearSentence(fixed?.ufsLifeA, fixed?.ufsLifeB).orEmpty() +
+                    (if (DeviceSpecs.eolWarning(fixed?.ufsEol) == "None") ", with no end-of-life warning." else ".") +
+                    more +
                     when (w.health) {
                         Health.GOOD -> ""
                         Health.FAIR -> " It's well used, so keep backups."
                         Health.POOR -> " It's near the end of its rated life, so back up your data."
                     }
             },
-            "UFS health descriptor (life estimates A, B); f2fs lifetime_write_kbytes",
+            "UFS health and device descriptors",
         )
     }
     Tile.CHARGING -> {

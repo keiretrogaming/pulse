@@ -42,6 +42,17 @@ object GameIdentity {
             ?.let { "exe:$it" }
     }
 
+    /** Apps that run PC games inside themselves: one Android package for the menus and for every game. */
+    fun isContainer(pkg: String): Boolean =
+        pkg == "com.droiddeck.launcher" || pkg == "app.gamenative" || pkg.contains("winlator", ignoreCase = true)
+
+    /**
+     * May AutoTDP switch idle cores off now? The user's [setting], except on a device that waits for the game
+     * ([DeviceProfile.parksOnlyWithPcGame]) while [pkg] runs PC games and none is running ([gameId] null).
+     */
+    fun mayPark(setting: Boolean, onlyWithPcGame: Boolean, pkg: String, gameId: String?): Boolean =
+        setting && !(onlyWithPcGame && isContainer(pkg) && gameId == null)
+
     /** The knee-memory "package" for [pkg] running [gameId] — unchanged for an app with no game identity. */
     fun scoped(pkg: String, gameId: String?): String = if (gameId == null) pkg else "$pkg#$gameId"
 }

@@ -68,6 +68,12 @@ private class HudNode(
     val emitPhase: Float,
 )
 
+/** What makes the background different every launch and every moment. The screenshot tests hold both still. */
+internal object BackgroundMotion {
+    @Volatile var seed: () -> Long = System::nanoTime
+    @Volatile var millis: () -> Long = SystemClock::uptimeMillis
+}
+
 @Composable
 fun HudBackground(
     modifier: Modifier = Modifier,
@@ -82,7 +88,7 @@ fun HudBackground(
     val themeId = LocalPulseThemeId.current
 
     val nodes = remember {
-        val rng = Random(System.nanoTime())
+        val rng = Random(BackgroundMotion.seed())
         val count = 16 + rng.nextInt(7) // 16..22, varies per launch
         List(count) {
             HudNode(
@@ -138,7 +144,7 @@ fun HudBackground(
         if (themeId == PulseThemeId.ECLIPSE || themeId == PulseThemeId.CRIMSON) return@produceState
         lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
             while (true) {
-                value = (SystemClock.uptimeMillis() % 7_200_000L) / 1000f
+                value = (BackgroundMotion.millis() % 7_200_000L) / 1000f
                 delay(33)
             }
         }

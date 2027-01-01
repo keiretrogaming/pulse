@@ -24,6 +24,8 @@ data class OverlayStats(
     val brightnessPercent: Int? = null,
     /** Current media volume 0..100 (for the Quick Access System slider); null if unread. */
     val volumePercent: Int? = null,
+    /** The mode the fan runs in while PULSE holds none, so Quick Access's Fan mode row is never blank; null otherwise. */
+    val liveFanMode: Int? = null,
     /** The Adreno's supported frequencies (kHz, ascending) for the Quick Access GPU-cap stepper; null if unread. */
     val gpuLevels: List<Int>? = null,
     /** The Adreno's LIVE current max (kHz) read back from the device — the stepper's source of truth. */
@@ -112,9 +114,34 @@ data class AutoTdpReadout(
     val learned: Boolean = false,
     /** Why the device is hot or over the mode's watt limit ([com.kei.pulse.model.AutoTdpNote]); null = nothing to say. */
     val note: String? = null,
+    /** The fps the game runs at while it does not hold [targetFps] ([com.kei.pulse.model.FpsHoldWatch]); null = it holds. */
+    val runsAtFps: Int? = null,
     /** The session's bias ("Efficient"), for the 2.0 overlay footer; null = not known. Display only. */
     val biasLabel: String? = null,
-)
+) {
+    /** [note] when it is the "game ignores the picked fps" one: Detailed shows only that, and it says nothing about watts. */
+    val holdNote: String?
+        get() = note?.takeIf { runsAtFps != null && it == com.kei.pulse.model.AutoTdpNote.notHolding(targetFps, runsAtFps) }
+}
+
+/** The "Caps" line of the Full overlay, parts joined by [between]. No CPU part where AutoTDP sets no CPU limit. */
+internal fun AutoTdpReadout.capsText(between: String): String = listOfNotNull(
+    cpuClusters.takeIf { it.isNotEmpty() }?.joinToString(" ", prefix = "CPU ") { "${it.capPercent}%" },
+    gpuCapPercent?.let { "GPU $it%" },
+).joinToString(between)
+
+/**
+ * The CPU clusters for the "Caps" line, prime first: only the ones AutoTDP writes a limit to ([written]; null = all of them).
+ * The controller keeps a number for every cluster, also where nothing is ever written, and that number isn't a limit.
+ */
+internal fun cappedClusters(
+    cpu: List<com.kei.pulse.model.CpuPolicyInfo>,
+    caps: Map<Int, Int>,
+    written: Set<Int>?,
+    clocksMhz: Map<Int, Int>,
+): List<ClusterReadout> = cpu.filterNot { it.isGpu }.filter { written == null || it.id in written }
+    .sortedByDescending { it.selectableMaxFreq }
+    .map { ClusterReadout(caps[it.id] ?: 100, clocksMhz[it.id]) }
 
 /** One CPU cluster's AutoTDP cap (percent of its max) and current clock (MHz, null if unknown). */
 data class ClusterReadout(val capPercent: Int, val mhz: Int? = null)
@@ -129,15 +156,27 @@ data class OverlayConfig(
      *  next layout at ITS size at once, before the saved preset catches up. */
     val scaleDetailed: Int = com.kei.pulse.model.OverlayScale.DEFAULT,
     val scaleFull: Int = com.kei.pulse.model.OverlayScale.DEFAULT,
+    val scaleCompact: Int = com.kei.pulse.model.OverlayScale.DEFAULT,
+    /** Where Compact and the panels sit ([com.kei.pulse.model.OverlayPlacement]); both travel for the same reason. */
+    val compactSpot: com.kei.pulse.model.OverlayPlacement.Spot =
+        com.kei.pulse.model.OverlayPlacement.Spot(com.kei.pulse.model.OverlayAnchor.TOP),
+    val panelSpot: com.kei.pulse.model.OverlayPlacement.Spot =
+        com.kei.pulse.model.OverlayPlacement.Spot(com.kei.pulse.model.OverlayAnchor.CUSTOM, 24, 48),
 ) {
-    /** The size [preset] is drawn at (Compact: always 100). */
-    val scalePercent: Int get() = com.kei.pulse.model.OverlayScale.of(preset, scaleDetailed, scaleFull)
+    /** The size [preset] is drawn at. */
+    val scalePercent: Int get() = com.kei.pulse.model.OverlayScale.of(preset, scaleCompact, scaleDetailed, scaleFull)
+
+    /** Where [group]'s layouts sit. */
+    fun spotOf(group: com.kei.pulse.model.OverlayPlacement.Group): com.kei.pulse.model.OverlayPlacement.Spot =
+        if (group == com.kei.pulse.model.OverlayPlacement.Group.COMPACT) compactSpot else panelSpot
 
     companion object {
         /** The config the saved settings call for ([locked] is the service's session state, never persisted). */
         fun fromSettings(settings: com.kei.pulse.model.AppSettings, locked: Boolean) = OverlayConfig(
             settings.overlayPreset, settings.overlayOpacity, locked, settings.overlayElements,
-            settings.overlayScaleDetailed, settings.overlayScaleFull,
+            settings.overlayScaleDetailed, settings.overlayScaleFull, settings.overlayScaleCompact,
+            com.kei.pulse.model.OverlayPlacement.of(settings, com.kei.pulse.model.OverlayPlacement.Group.COMPACT),
+            com.kei.pulse.model.OverlayPlacement.of(settings, com.kei.pulse.model.OverlayPlacement.Group.PANEL),
         )
     }
 }

@@ -201,6 +201,13 @@ class TilePlanTest {
         assertEquals(120, after.refreshRateHz)
     }
 
+    @Test
+    fun theExitAfterAnAutoTdpPickDoesNotBringTheOldTiersGovernorBack() {
+        val under = PerAppRestoreState(values = mapOf(0 to 1), activeTierLabel = "AAA / Max", governor = "performance")
+        assertEquals("walt", under.retargetedToOpenClocks(mapOf(0 to 2), stockGovernor = "walt").governor)
+        assertEquals("unknown kernel: keep what was captured", "performance", under.retargetedToOpenClocks(mapOf(0 to 2)).governor)
+    }
+
     // ── what the user is told ──
 
     @Test

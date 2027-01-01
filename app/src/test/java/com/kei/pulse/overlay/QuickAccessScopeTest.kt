@@ -243,4 +243,14 @@ class QuickAccessScopeTest {
                 .quickAccessPerGameScope,
         )
     }
+
+    // With "Use per-game profiles" off, the bar in Per-Game showed the global mode while its edits went to the game's
+    // hidden saved profile: AutoTDP picked over a saved AutoTDP profile read as "turn it off".
+    @Test
+    fun `with per-game profiles switched off the bar is in Global`() {
+        val perGame = base.copy(quickAccessPerGameScope = true)
+        assertFalse(QuickAccessScope.shown(perGame, profilesSwitchedOff = true).quickAccessPerGameScope)
+        assertTrue(QuickAccessScope.shown(perGame, profilesSwitchedOff = false).quickAccessPerGameScope)
+        assertFalse(QuickAccessScope.shown(base.copy(quickAccessPerGameScope = false), false).quickAccessPerGameScope)
+    }
 }

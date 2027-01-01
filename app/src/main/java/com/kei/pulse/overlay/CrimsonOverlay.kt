@@ -182,7 +182,7 @@ internal fun CrimsonFoot(stats: OverlayStats, els: Set<OverlayElement>, showTime
     }
     if (caps && on && auto != null) {
         FitText(
-            "Caps  CPU " + auto.cpuClusters.joinToString(" ") { "${it.capPercent}%" } + (auto.gpuCapPercent?.let { "   GPU $it%" } ?: "") +
+            "Caps  " + auto.capsText("   ") +
                 (if (auto.primeParked) "   parked" else "") + (if (auto.learned) "   tuned" else "   learning ${auto.learningPercent} %"),
             style = osdMeta(11.sp, s.inkDim), modifier = Modifier.fillMaxWidth(), minScale = .5f,
         )

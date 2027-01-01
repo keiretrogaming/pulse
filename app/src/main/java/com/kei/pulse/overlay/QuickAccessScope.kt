@@ -14,6 +14,14 @@ import com.kei.pulse.model.PowerTier
  */
 object QuickAccessScope {
 
+    /**
+     * The settings the bar works with. With "Use per-game profiles" switched off no profile is in force, so the bar is in
+     * Global: it shows the mode that runs, and an edit changes that one, never the game's hidden saved profile. Picking
+     * Per-Game in the bar turns the profiles on again.
+     */
+    fun shown(settings: AppSettings, profilesSwitchedOff: Boolean): AppSettings =
+        if (profilesSwitchedOff) settings.copy(quickAccessPerGameScope = false) else settings
+
     /** True when a scope-sensitive perf [action] should write the GLOBAL default (per-game scope is off). */
     fun routesGlobal(action: QuickAccessAction, perGameScope: Boolean): Boolean =
         QuickAccessPerApp.isPerAppAction(action) && !perGameScope

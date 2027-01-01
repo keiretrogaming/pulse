@@ -38,4 +38,32 @@ class GovernorHoldTest {
     fun `the log is rate-limited - the first put-back and then every 20th`() {
         assertEquals(listOf(1, 21, 41), (1..50).filter { GovernorHold.shouldLog(it) })
     }
+
+    // AYANEO, the owner's choice (2026-12-21): WALT outside games too while PULSE is on, AYANEO's own once it is off.
+    @Test
+    fun `between games schedutil becomes walt`() {
+        assertEquals("walt", GovernorHold.betweenGames("schedutil", listOf("walt", "performance", "schedutil")))
+        assertEquals("walt", GovernorHold.betweenGames("walt", listOf("walt", "schedutil")))
+    }
+
+    @Test
+    fun `Eco's and Max's own governors stay as the user picked them`() {
+        assertEquals("powersave", GovernorHold.betweenGames("powersave", listOf("walt", "schedutil", "powersave")))
+        assertEquals("performance", GovernorHold.betweenGames("performance", listOf("walt", "schedutil", "performance")))
+    }
+
+    @Test
+    fun `the vendor's governor counts as back only when it reads back - a failed write must keep the watchdog`() {
+        assertTrue(GovernorHold.handedBack(listOf("schedutil", "schedutil")))
+        assertTrue("a parked cluster reads nothing", GovernorHold.handedBack(listOf("schedutil", null)))
+        org.junit.Assert.assertFalse(GovernorHold.handedBack(listOf("schedutil", "walt")))
+        org.junit.Assert.assertFalse("nothing readable proves nothing", GovernorHold.handedBack(listOf(null, null)))
+    }
+
+    @Test
+    fun `a kernel without walt, or an unread governor, is left alone`() {
+        assertEquals("schedutil", GovernorHold.betweenGames("schedutil", listOf("schedutil", "performance")))
+        assertEquals("schedutil", GovernorHold.betweenGames("schedutil", emptyList()))
+        org.junit.Assert.assertNull(GovernorHold.betweenGames(null, listOf("walt", "schedutil")))
+    }
 }

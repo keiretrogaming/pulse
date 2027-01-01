@@ -232,7 +232,6 @@ private fun ColumnScope.TargetTemp(editor: FanCurveEditorBindings) {
         onValueChange = { target = it },
         onValueChangeFinished = { editor.onTargetTempChange(target.roundToInt()) },
         valueRange = FanTempController.TARGET_MIN_C.toFloat()..FanTempController.TARGET_MAX_C.toFloat(),
-        modifier = Modifier.pulseFocusRing(RoundedCornerShape(50)),
     )
     EndLabels("Cooler · louder", "Quieter · warmer")
     Text(
@@ -285,7 +284,6 @@ private fun ColumnScope.FanSettings(editor: FanCurveEditorBindings, biasState: M
             onValueChange = { biasState.value = it.roundToInt() },
             onValueChangeFinished = { editor.onBiasChange(biasState.value) },
             valueRange = -FanCurve.MAX_BIAS.toFloat()..FanCurve.MAX_BIAS.toFloat(),
-            modifier = Modifier.pulseFocusRing(RoundedCornerShape(50)),
         )
         EndLabels("Quieter", "Cooler")
 
@@ -298,7 +296,6 @@ private fun ColumnScope.FanSettings(editor: FanCurveEditorBindings, biasState: M
             onValueChange = { step = it },
             onValueChangeFinished = { editor.onResponseStepChange(step.roundToInt()) },
             valueRange = FanCurve.MIN_SLEW.toFloat()..FanCurve.MAX_SLEW.toFloat(),
-            modifier = Modifier.pulseFocusRing(RoundedCornerShape(50)),
         )
         EndLabels("Smoother", "Snappier")
 

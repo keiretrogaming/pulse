@@ -29,6 +29,20 @@ object RootSupport {
      */
     private val census = RootCensus()
 
+    @Volatile private var transport: RootTransport = DefaultRootTransport
+
+    /** Tests only: run [block] with [fake] in place of the handheld's root channel, and always put the real one back. */
+    @androidx.annotation.VisibleForTesting
+    internal fun <T> withTransportForTest(fake: RootTransport, block: () -> T): T {
+        val before = transport
+        transport = fake
+        try {
+            return block()
+        } finally {
+            transport = before
+        }
+    }
+
     /** How long the root channel has been hung (0 = healthy). Feeds the deadman's heartbeat gate. */
     fun hungForMs(): Long = bounded.hungForMs()
 
@@ -61,7 +75,7 @@ object RootSupport {
         val result = pServerLock.withLock {
             val wasHung = bounded.isHung
             val t0 = System.nanoTime()
-            val r = bounded.run { RootExec().executeAsRoot(command) }
+            val r = bounded.run { transport.executeAsRoot(command) }
             val t1 = System.nanoTime()
             censusLine = census.record(command, t1 - t0, r.isSuccess, t1 / 1_000_000)
             if (!wasHung && bounded.isHung && !hangReported) {

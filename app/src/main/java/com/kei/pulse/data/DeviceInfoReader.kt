@@ -8,6 +8,7 @@ import android.hardware.display.DisplayManager
 import android.os.BatteryManager
 import android.os.Build
 import android.view.Display
+import com.kei.pulse.model.CpuHotplug
 import com.kei.pulse.model.DeviceBatch
 import com.kei.pulse.model.DeviceBatch.Entry
 import com.kei.pulse.model.DeviceProfiles
@@ -52,12 +53,12 @@ object DeviceInfoReader {
         Entry.File("/sys/class/udc/*/maximum_speed"),
         Entry.Prop("persist.vendor.qcom.bluetooth.soc"), Entry.Prop("vendor.wlan.driver.version"),
         Entry.Hex("/sys/class/drm/card*-DSI-1/edid"), Entry.Hex("/sys/class/drm/card*-DSI-2/edid"),
+        Entry.File("$UFS/device_descriptor/manufacturing_date"),
     )
 
     /** The once-per-visit values. */
     fun readFixed(context: Context): DeviceSpecs.Fixed {
-        val writtenPath = dataWrittenPath()
-        val root = rootBatch(context, FIXED_SCRIPT, FIXED + listOfNotNull(writtenPath?.let { Entry.File(it) }))
+        val root = rootBatch(context, FIXED_SCRIPT, FIXED)
         fun r(i: Int): String? = root?.getOrNull(i)
         val battery = batteryIntent(context)
         return DeviceSpecs.Fixed(
@@ -84,7 +85,7 @@ object DeviceInfoReader {
             ufsLifeA = r(10),
             ufsLifeB = r(11),
             ufsEol = r(12),
-            dataWrittenKb = writtenPath?.let { appRead(it) ?: r(FIXED.size) }?.toLongOrNull(),
+            ufsMade = r(22),
             displays = displays(context, panelNames(context, listOf(r(20), r(21)))),
             batteryDesignUah = r(13)?.toLongOrNull(),
             batteryFullUah = r(14)?.toLongOrNull(),
@@ -150,19 +151,6 @@ object DeviceInfoReader {
         return values
     }
 
-    /**
-     * The data partition's f2fs "lifetime kilobytes written" node: `/data`'s block device from the mount table
-     * ("/dev/block/dm-54" → `/sys/fs/f2fs/dm-54/lifetime_write_kbytes`). Null when /data isn't f2fs.
-     */
-    private fun dataWrittenPath(): String? = runCatching {
-        File("/proc/self/mounts").readLines()
-            .map { it.split(' ') }
-            .firstOrNull { it.size >= 3 && it[1] == "/data" && it[2] == "f2fs" }
-            ?.get(0)?.substringAfterLast('/')
-            ?.takeIf { Regex("^[A-Za-z0-9_.-]+$").matches(it) }
-            ?.let { "/sys/fs/f2fs/$it/lifetime_write_kbytes" }
-    }.getOrNull()
-
     private fun appRead(path: String): String? =
         runCatching { File(path).readText().trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
 
@@ -171,7 +159,7 @@ object DeviceInfoReader {
         runCatching {
             File("/sys/devices/system/cpu/cpufreq").listFiles { f -> f.name.startsWith("policy") }.orEmpty()
                 .mapNotNull { dir ->
-                    val cores = appRead("${dir.path}/related_cpus")?.split(Regex("\\s+"))?.count { it.isNotEmpty() } ?: return@mapNotNull null
+                    val cores = CpuHotplug.coreCount(appRead("${dir.path}/related_cpus")).takeIf { it > 0 } ?: return@mapNotNull null
                     val max = appRead("${dir.path}/cpuinfo_max_freq")?.toLongOrNull() ?: return@mapNotNull null
                     DeviceSpecs.Cluster(cores, max)
                 }
@@ -181,7 +169,7 @@ object DeviceInfoReader {
     private fun screens(context: Context): List<Display> {
         val dm = context.getSystemService(DisplayManager::class.java) ?: return emptyList()
         val main = dm.getDisplay(Display.DEFAULT_DISPLAY) ?: return emptyList()
-        if (!DeviceProfiles.hasDualInternalDisplays(Build.MODEL)) return listOf(main)
+        if (!DeviceProfiles.hasDualInternalDisplays(Build.MODEL) && !DeviceProfiles.isDuoLitePlus(Build.MODEL)) return listOf(main)
         val second = dm.displays.filter { it.displayId != Display.DEFAULT_DISPLAY }
             .sortedByDescending { it.name == "Screen-2" }
             .firstOrNull()

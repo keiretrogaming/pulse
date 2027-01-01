@@ -80,6 +80,9 @@ class QuickAccessOverlay(
     var isShowing = false
         private set
 
+    /** Called (main thread) each time the bar opens. The service ends an overlay move then: see PerformanceOverlay.endMoving. */
+    var onOpened: (() -> Unit)? = null
+
     fun update(stats: OverlayStats) { statsFlow.value = stats }
     fun updateSettings(settings: AppSettings) { settingsFlow.value = settings }
     /** The foreground game's per-app profile (null = none) — the Performance tab edits/reflects this. */
@@ -91,8 +94,11 @@ class QuickAccessOverlay(
 
     /** Programmatic open/close/toggle — used by the controller-combo trigger. */
     fun open() = setExpanded(true, "combo")
-    fun close() = setExpanded(false, "combo")
+    fun close(reason: String = "combo") = setExpanded(false, reason)
     fun toggle() = setExpanded(!expandedFlow.value, "combo")
+
+    /** The panel is open over the game (not just its edge handle). */
+    val isOpen: Boolean get() = expandedFlow.value
 
     fun show(settings: AppSettings, actions: QuickAccessActions) {
         this.actions = actions
@@ -100,87 +106,12 @@ class QuickAccessOverlay(
         main.post {
             if (host != null) return@post
             if (!hasPermission(context)) return@post
-            val wm = windowManager ?: return@post
-            val newHost = OverlayViewHost(context)
             val lp = newParams(expanded = false)
-            newHost.setContent {
-                // Collect (don't capture) the settings for the theme so a theme change reaches a shown bar.
-                val themeSettings by settingsFlow.collectAsState()
-                val fpsOptions by fpsOptionsFlow.collectAsState()
-                PulseTheme(settings = themeSettings) {
-                    QuickAccessContent(
-                        statsFlow = statsFlow,
-                        settingsFlow = settingsFlow,
-                        perAppFlow = perAppFlow,
-                        expandedFlow = expandedFlow,
-                        showHandleFlow = showHandleFlow,
-                        navIntents = navIntents,
-                        fpsOptions = fpsOptions,
-                        onExpand = { setExpanded(true, "handle") },
-                        onClose = { setExpanded(false, "close-button") },
-                        onAction = { this.actions.dispatch(it) },
-                    )
-                }
-            }
-            newHost.composeView.isFocusableInTouchMode = true
-            // Controller nav: while expanded, translate D-pad / A / bumpers into nav intents at the VIEW level
-            // (Compose's auto focus traversal is unreliable in a WindowManager overlay / touch mode) and consume
-            // them so they don't leak to the game behind. B/back closes. While collapsed, pass everything through.
-            newHost.composeView.setOnKeyListener { _, keyCode, event ->
-                if (!expandedFlow.value) return@setOnKeyListener false
-                val back = keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_BUTTON_B
-                if (back) {
-                    if (event.action == KeyEvent.ACTION_UP) setExpanded(false, "b-button")
-                    return@setOnKeyListener true
-                }
-                val intent = navKeyIntent(keyCode) ?: return@setOnKeyListener false
-                // LEFT/RIGHT fire on key-repeat too, so holding the D-pad keeps adjusting a slider/selector
-                // (hold-to-adjust); the rest fire once per press for precise nav.
-                val holdable = intent == QuickAccessNavIntent.LEFT || intent == QuickAccessNavIntent.RIGHT
-                if (event.action == KeyEvent.ACTION_DOWN && (event.repeatCount == 0 || holdable)) navIntents.tryEmit(intent)
-                true // consume DOWN and UP so a held button doesn't reach the game
-            }
-            // The D-pad arrives as a HAT-axis MotionEvent (ABS_HAT0X/Y) the key listener can't see (M7), so map it
-            // here to the SAME nav intents. Edge-detected on the quantized hat value so each press fires once and
-            // the centering event (back to 0) is ignored; only consume an event that actually moved the cursor.
-            newHost.composeView.setOnGenericMotionListener listener@{ _, event ->
-                if (!expandedFlow.value) return@listener false
-                if (event.action != MotionEvent.ACTION_MOVE) return@listener false
-                val x = event.getAxisValue(MotionEvent.AXIS_HAT_X).roundToInt().coerceIn(-1, 1)
-                val y = event.getAxisValue(MotionEvent.AXIS_HAT_Y).roundToInt().coerceIn(-1, 1)
-                var consumed = false
-                if (x != lastHatX) {
-                    lastHatX = x
-                    when (x) {
-                        -1 -> { navIntents.tryEmit(QuickAccessNavIntent.LEFT); consumed = true }
-                        1 -> { navIntents.tryEmit(QuickAccessNavIntent.RIGHT); consumed = true }
-                    }
-                }
-                if (y != lastHatY) {
-                    lastHatY = y
-                    when (y) {
-                        -1 -> { navIntents.tryEmit(QuickAccessNavIntent.UP); consumed = true }
-                        1 -> { navIntents.tryEmit(QuickAccessNavIntent.DOWN); consumed = true }
-                    }
-                }
-                consumed
-            }
-            // Same silent-failure shape as the OSD: without this, a bar that never attached is
-            // indistinguishable in a pulled log from a bar the user simply didn't open.
-            val attach = runCatching { wm.addView(newHost.composeView, lp) }
-            if (attach.isFailure) {
-                newHost.onDestroyed()
-                if (!attachFailureLogged) {
-                    attachFailureLogged = true
-                    PulseLog.e("PulseQA", "bar attach FAILED — handle not drawn", attach.exceptionOrNull())
-                }
-                return@post
-            }
-            attachFailureLogged = false
-            newHost.onResumed()
+            val newHost = attachWindow(lp) ?: return@post
             host = newHost
             params = lp
             isShowing = true
+            outranked = false
             // Honor a combo press that landed before the window existed (recent only — a stale request
             // must not pop the panel out of nowhere).
             val pending = pendingExpandAtMs
@@ -193,6 +124,132 @@ class QuickAccessOverlay(
         }
     }
 
+    /**
+     * Main thread. Builds the bar's window (content, controller listeners) and adds it with [lp]. Android stacks
+     * same-type windows by the order they were added, so the new window sits above every PULSE window added before it.
+     * Null when it could not attach.
+     */
+    private fun attachWindow(lp: WindowManager.LayoutParams): OverlayViewHost? {
+        val wm = windowManager ?: return null
+        val newHost = OverlayViewHost(context)
+        newHost.setContent {
+            // Collect (don't capture) the settings for the theme so a theme change reaches a shown bar.
+            val themeSettings by settingsFlow.collectAsState()
+            val fpsOptions by fpsOptionsFlow.collectAsState()
+            PulseTheme(settings = themeSettings) {
+                QuickAccessContent(
+                    statsFlow = statsFlow,
+                    settingsFlow = settingsFlow,
+                    perAppFlow = perAppFlow,
+                    expandedFlow = expandedFlow,
+                    showHandleFlow = showHandleFlow,
+                    navIntents = navIntents,
+                    fpsOptions = fpsOptions,
+                    onExpand = { setExpanded(true, "handle") },
+                    onClose = { setExpanded(false, "close-button") },
+                    onAction = { this.actions.dispatch(it) },
+                )
+            }
+        }
+        newHost.composeView.isFocusableInTouchMode = true
+        // Controller nav: while expanded, translate D-pad / A / bumpers into nav intents at the VIEW level
+        // (Compose's auto focus traversal is unreliable in a WindowManager overlay / touch mode) and consume
+        // them so they don't leak to the game behind. B/back closes. While collapsed, pass everything through.
+        newHost.composeView.setOnKeyListener { _, keyCode, event ->
+            if (!expandedFlow.value) return@setOnKeyListener false
+            val back = keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_BUTTON_B
+            if (back) {
+                if (event.action == KeyEvent.ACTION_UP) setExpanded(false, "b-button")
+                return@setOnKeyListener true
+            }
+            val intent = navKeyIntent(keyCode) ?: return@setOnKeyListener false
+            // LEFT/RIGHT fire on key-repeat too, so holding the D-pad keeps adjusting a slider/selector
+            // (hold-to-adjust); the rest fire once per press for precise nav.
+            val holdable = intent == QuickAccessNavIntent.LEFT || intent == QuickAccessNavIntent.RIGHT
+            if (event.action == KeyEvent.ACTION_DOWN && (event.repeatCount == 0 || holdable)) navIntents.tryEmit(intent)
+            true // consume DOWN and UP so a held button doesn't reach the game
+        }
+        // The D-pad arrives as a HAT-axis MotionEvent (ABS_HAT0X/Y) the key listener can't see (M7), so map it
+        // here to the SAME nav intents. Edge-detected on the quantized hat value so each press fires once and
+        // the centering event (back to 0) is ignored; only consume an event that actually moved the cursor.
+        newHost.composeView.setOnGenericMotionListener listener@{ _, event ->
+            if (!expandedFlow.value) return@listener false
+            if (event.action != MotionEvent.ACTION_MOVE) return@listener false
+            val x = event.getAxisValue(MotionEvent.AXIS_HAT_X).roundToInt().coerceIn(-1, 1)
+            val y = event.getAxisValue(MotionEvent.AXIS_HAT_Y).roundToInt().coerceIn(-1, 1)
+            var consumed = false
+            if (x != lastHatX) {
+                lastHatX = x
+                when (x) {
+                    -1 -> { navIntents.tryEmit(QuickAccessNavIntent.LEFT); consumed = true }
+                    1 -> { navIntents.tryEmit(QuickAccessNavIntent.RIGHT); consumed = true }
+                }
+            }
+            if (y != lastHatY) {
+                lastHatY = y
+                when (y) {
+                    -1 -> { navIntents.tryEmit(QuickAccessNavIntent.UP); consumed = true }
+                    1 -> { navIntents.tryEmit(QuickAccessNavIntent.DOWN); consumed = true }
+                }
+            }
+            consumed
+        }
+        // Same silent-failure shape as the OSD: without this, a bar that never attached is
+        // indistinguishable in a pulled log from a bar the user simply didn't open.
+        val attach = runCatching { wm.addView(newHost.composeView, lp) }
+        if (attach.isFailure) {
+            newHost.onDestroyed()
+            if (!attachFailureLogged) {
+                attachFailureLogged = true
+                PulseLog.e("PulseQA", "bar attach FAILED — handle not drawn", attach.exceptionOrNull())
+            }
+            return null
+        }
+        attachFailureLogged = false
+        newHost.onResumed()
+        return newHost
+    }
+
+    // Another PULSE window (the overlay, its move bar) was added after this one, so it sits ABOVE the bar: the Full
+    // overlay, turned on from the open bar, drew over it undimmed (Thor, 2026-12-05). Main thread.
+    private var outranked = false
+
+    /**
+     * Another PULSE window was just added above the bar. The bar comes back on top: at once if it is open, else when it
+     * next opens (re-creating a closed bar for nothing would be wasted work on every game start).
+     */
+    fun outrankedBy() {
+        main.post {
+            if (host == null) return@post
+            outranked = true
+            if (expandedFlow.value) restack()
+        }
+    }
+
+    /**
+     * Main thread. Re-creates the bar's window on top of every other PULSE window. Nothing is lost: the panel is rebuilt
+     * on every open anyway, its tab lives in [QuickAccessMemory], and everything else comes from the flows. The new
+     * window is added before the old one goes, so no frame shows neither.
+     */
+    private fun restack() {
+        if (!outranked) return
+        val old = host ?: return
+        val lp = params ?: return
+        val copy = WindowManager.LayoutParams().apply { copyFrom(lp) }
+        val fresh = attachWindow(copy) ?: return // keep the old window: covered beats gone
+        outranked = false
+        runCatching { windowManager?.removeView(old.composeView) }
+        old.onDestroyed()
+        host = fresh
+        params = copy
+        if (expandedFlow.value) {
+            lastHatX = 0
+            lastHatY = 0
+            runCatching { fresh.composeView.requestFocus() }
+        }
+        PulseLog.i("PulseQA", "bar raised above a newer overlay window")
+    }
+
     fun hide() {
         main.post {
             host?.let { h ->
@@ -202,6 +259,7 @@ class QuickAccessOverlay(
             host = null
             params = null
             isShowing = false
+            outranked = false
             if (expandedFlow.value) {
                 PulseLog.i("PulseQA", "bar close reason=hidden")
             }
@@ -213,8 +271,7 @@ class QuickAccessOverlay(
 
     private fun setExpanded(expanded: Boolean, trigger: String) {
         main.post {
-            val lp = params
-            if (lp == null) {
+            if (params == null) {
                 // Window not created yet — the old silent return here made a fast combo press do NOTHING.
                 // Record the intent; show() applies it as soon as the window exists.
                 pendingExpandAtMs = if (expanded) System.currentTimeMillis() else null
@@ -226,7 +283,11 @@ class QuickAccessOverlay(
             if (expandedFlow.value != expanded) {
                 if (expanded) PulseLog.i("PulseQA", "bar open trigger=$trigger")
                 else PulseLog.i("PulseQA", "bar close reason=$trigger")
+                if (expanded) onOpened?.invoke()
             }
+            // Opening: come back on top of any overlay window added since this one (it would cover the panel).
+            if (expanded) restack()
+            val lp = params ?: return@post
             expandedFlow.value = expanded
             applyGeometry(lp, expanded)
             runCatching { windowManager?.updateViewLayout(host?.composeView, lp) }

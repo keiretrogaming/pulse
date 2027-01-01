@@ -24,6 +24,7 @@ class DeadmanTest {
         assertTrue(nothing.copy(customFanRunning = true).any)
         assertTrue(nothing.copy(parkedCores = listOf(7)).any)
         assertTrue(nothing.copy(cappedPackages = setOf("app.gamenative")).any)
+        assertTrue(nothing.copy(vendorGovernor = "schedutil").any)
     }
 
     // --- what it restores ---
@@ -53,6 +54,24 @@ class DeadmanTest {
     @Test fun `PULSE's fps caps are cleared with the firmware's own clear commands`() {
         val cmds = Deadman.restoreCommands(nothing.copy(cappedPackages = setOf("b.game", "a.game")), 4, 1, clear)
         assertEquals(listOf("cmd game set --mode 1 a.game", "cmd game set --mode 1 b.game"), cmds)
+    }
+
+    @Test fun `AYANEO gets its own governor back when PULSE is closed, on every cluster still on walt`() {
+        // Only where walt is still set: a mode the user picked on AYANEO's button after PULSE died is not stomped.
+        val cmds = Deadman.restoreCommands(nothing.copy(vendorGovernor = "schedutil"), 4, 1, clear)
+        assertEquals(
+            listOf(
+                "for g in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do " +
+                    "[ \"\$(cat \$g)\" = \"walt\" ] && { chmod 666 \$g; echo schedutil > \$g; chmod 644 \$g; }; done",
+            ),
+            cmds,
+        )
+    }
+
+    @Test fun `the governor comes after the parked cores - an offline cluster has no governor to write`() {
+        val cmds = Deadman.restoreCommands(nothing.copy(parkedCores = listOf(6, 7), vendorGovernor = "schedutil"), 4, 1, clear)
+        assertTrue(cmds.toString(), "scaling_governor" in cmds.last())
+        assertEquals(3, cmds.size)
     }
 
     @Test fun `nothing held writes nothing - and the fan is never touched unless PULSE was driving it`() {
@@ -86,6 +105,23 @@ class DeadmanTest {
         assertTrue("setsid sh \"/x/deadman_watchdog.sh\" </dev/null >/dev/null 2>&1 &" in launch)
         assertTrue("> ${Deadman.PID_FILE}" in launch)
         assertTrue(launch.trimEnd().endsWith("echo STARTED"))
+    }
+
+    @Test fun `the launch kills the old watchdog only if the pid really is the watchdog`() {
+        // The pid file outlives the watchdog and Android reuses pids: 2.0.5 sent a root kill to whatever process
+        // had that number now (2026-12-21 review).
+        val launch = Deadman.launchScript("/x")
+        val killLine = launch.lines().single { "kill" in it }
+        assertTrue(killLine, "grep -q deadman_watchdog /proc/\$P/cmdline" in killLine)
+        assertTrue(killLine, killLine.indexOf("deadman_watchdog") < killLine.indexOf("kill"))
+    }
+
+    @Test fun `the alive check counts only the watchdog, never another process that reused its pid`() {
+        assertTrue(Deadman.ALIVE_CMD, "grep -q deadman_watchdog /proc/\$P/cmdline" in Deadman.ALIVE_CMD)
+        assertFalse(Deadman.ALIVE_CMD, "kill -0" in Deadman.ALIVE_CMD)
+        assertTrue(Deadman.ALIVE_CMD.trimEnd().endsWith("echo OK"))
+        // Sent inline through PServer, which keeps only ~256 bytes of a command.
+        assertTrue(Deadman.ALIVE_CMD.length < 200)
     }
 
     @Test fun `the restore script is a plain shell script of exactly those commands`() {

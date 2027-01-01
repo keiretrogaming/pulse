@@ -1,25 +1,20 @@
 package com.kei.pulse.model
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertSame
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The Detailed / Full overlay size: each floating layout keeps its own; the docked Compact bar has none. */
+/** The overlay size: each layout (Compact, Detailed, Full) keeps its own. */
 class OverlayScaleTest {
 
-    @Test fun `only the floating layouts can be resized`() {
-        assertFalse(OverlayScale.appliesTo(OverlayPreset.COMPACT))
-        assertTrue(OverlayScale.appliesTo(OverlayPreset.DETAILED))
-        assertTrue(OverlayScale.appliesTo(OverlayPreset.FULL))
-    }
-
-    @Test fun `each layout reads its own size and Compact is always full size`() {
-        val s = AppSettings(overlayScaleDetailed = 90, overlayScaleFull = 75)
+    @Test fun `each layout reads its own size`() {
+        val s = AppSettings(overlayScaleDetailed = 90, overlayScaleFull = 75, overlayScaleCompact = 70)
         assertEquals(90, OverlayScale.of(s, OverlayPreset.DETAILED))
         assertEquals(75, OverlayScale.of(s, OverlayPreset.FULL))
-        assertEquals(100, OverlayScale.of(s, OverlayPreset.COMPACT))
+        assertEquals(70, OverlayScale.of(s, OverlayPreset.COMPACT))
+    }
+
+    @Test fun `an upgrade draws Compact at full size as before`() {
+        assertEquals(100, OverlayScale.of(AppSettings(), OverlayPreset.COMPACT))
     }
 
     @Test fun `setting one layout's size leaves the other alone`() {
@@ -29,9 +24,13 @@ class OverlayScaleTest {
         assertEquals(90, r.overlayScaleDetailed)
     }
 
-    @Test fun `Compact has no size to set`() {
-        val s = AppSettings()
-        assertSame(s, OverlayScale.with(s, OverlayPreset.COMPACT, 70))
+    @Test fun `Compact's size is set on its own`() {
+        val s = AppSettings(overlayScaleDetailed = 90, overlayScaleFull = 80)
+        val r = OverlayScale.with(s, OverlayPreset.COMPACT, 65)
+        assertEquals(65, r.overlayScaleCompact)
+        assertEquals(90, r.overlayScaleDetailed)
+        assertEquals(80, r.overlayScaleFull)
+        assertEquals(60, OverlayScale.with(s, OverlayPreset.COMPACT, 10).overlayScaleCompact)
     }
 
     @Test fun `sizes stay between 60 and 100 percent`() {

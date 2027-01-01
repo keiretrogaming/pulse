@@ -14,7 +14,13 @@ import com.kei.pulse.root.RootSupport
  * access when it answers, so the 8 s check costs no root call. The user's lights as they were before PULSE first lit them
  * are persisted, so Off restores them even after PULSE restarted.
  */
-class AyaneoLights(private val context: Context?, private val prefs: SharedPreferences?) {
+class AyaneoLights(
+    private val context: Context?,
+    private val prefs: SharedPreferences?,
+    /** The root channel. Parameters only so a test can make a write fail; the app always uses the defaults. */
+    private val statements: (List<String>) -> Result<Unit> = RootSupport::runRootStatements,
+    private val rootRead: (String) -> String? = RootSupport::runRootCommand,
+) {
     @Volatile private var availableCached: Boolean? = null
     @Volatile private var written: State? = null
     @Volatile private var lastCheckMs = 0L
@@ -49,7 +55,8 @@ class AyaneoLights(private val context: Context?, private val prefs: SharedPrefe
         }
         val cmds = AyaneoLightPlan.showWrites(current, want)
         if (cmds.isNotEmpty()) {
-            RootSupport.runRootStatements(cmds)
+            // Recorded only when the write worked, so a failed one is retried on the next update (2.0.5 recorded it).
+            if (statements(cmds).isFailure) return
             lastWriteMs = System.currentTimeMillis()
             prefs?.edit()?.putString(PREF_LAST, want.serialize())?.apply()
             PulseLog.d(TAG, "show ${want.color} bright=${want.bright} (${cmds.size} writes)")
@@ -111,7 +118,7 @@ class AyaneoLights(private val context: Context?, private val prefs: SharedPrefe
             }.getOrNull()
             if (inApp != null && (inApp.open != null || inApp.color != null)) return inApp
         }
-        return State.parse(RootSupport.runRootCommand(AyaneoLightPlan.READ_COMMAND))
+        return State.parse(rootRead(AyaneoLightPlan.READ_COMMAND))
     }
 
     companion object {

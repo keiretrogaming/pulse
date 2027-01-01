@@ -40,7 +40,7 @@ class DeviceShotTest {
         gpuModel = "Adreno830", gpuMaxMhz = "1100",
         memTotalBytes = 11_418_300L * 1024, ddrMaxKhz = 4_761_000,
         storageVendor = "SKhynix ", storageModel = "HN8T174EJKX075  ", storageRev = "X101", storageSectors = 474_349_568,
-        ufsSpec = "0x0400", ufsLifeA = "0x01", ufsLifeB = "0x01", ufsEol = "0x01", dataWrittenKb = 16_580_868,
+        ufsSpec = "0x0400", ufsLifeA = "0x01", ufsLifeB = "0x01", ufsEol = "0x01", ufsMade = "0x1224",
         displays = listOf(DeviceSpecs.DisplayRaw(true, 1080, 1920, listOf(120f, 60f), listOf(2, 3), "QCM")),
         batteryDesignUah = 9_281_000, batteryFullUah = 10_546_000, batteryCycles = 8,
         batteryTech = "Li-ion", batteryVmaxUv = 4_500_000,
@@ -127,6 +127,18 @@ class DeviceShotTest {
         live = idle.copy(refreshHz = listOf(120f, 60f)),
     )
 
+    /** The Odin 3's storage (2026-12-26): both wear counters, the warning, and a chip made in October 2023. */
+    @Test fun sheetStorage() = render(
+        "device_sheet_storage",
+        PulseThemeId.ECLIPSE,
+        fixed = portal.copy(
+            model = "Odin3", storageVendor = "KIOXIA  ", storageModel = "THGJFJT2T85BAT0C", storageRev = "0300",
+            storageSectors = 974_192_640, ufsMade = "0x1023",
+        ),
+        sheet = true,
+        section = 2,
+    )
+
     /** The status bar takes ~24 dp on the Portal: the rail must still fit its four items without cutting anything. */
     @Test @Config(qualifiers = "w832dp-h444dp-land-xhdpi")
     fun railShortScreen() = render("device_rail_444", PulseThemeId.ADASTRA)
@@ -142,7 +154,7 @@ class DeviceShotTest {
         PulseThemeId.ADASTRA,
         fixed = portal.copy(
             manufacturer = "AYANEO", model = "Pocket FIT Elite", socModel = "SM8750P", memTotalBytes = 15_400_000L * 1024,
-            storageSectors = 974_192_640, dataWrittenKb = 31_200_000, batteryDesignUah = 8_400_000, batteryFullUah = 9_664_000, batteryCycles = 4,
+            storageSectors = 974_192_640, batteryDesignUah = 8_400_000, batteryFullUah = 9_664_000, batteryCycles = 4,
             displays = listOf(DeviceSpecs.DisplayRaw(true, 1080, 1920, listOf(144f, 120f, 90f, 60f), listOf(2, 3), "QCM")),
         ),
         live = idle.copy(refreshHz = listOf(144f), fanDuty = 56, fanPeriod = 255, fanRpm = 2255),

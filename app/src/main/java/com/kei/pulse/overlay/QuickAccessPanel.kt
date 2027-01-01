@@ -229,7 +229,7 @@ private fun QuickAccessPanel(
     val items: List<NavItem> = when (tab) {
         QuickAccessTab.PERFORMANCE ->
             performanceItems(stats, settings, perApp, fpsOptions, sliderLocal, pendingScope, { pendingScope = it }, showFlash, dispatch)
-        QuickAccessTab.FAN -> fanItems(settings, dispatch)
+        QuickAccessTab.FAN -> fanItems(settings, stats.liveFanMode, dispatch)
         QuickAccessTab.RGB -> lightingItems(settings, dispatch)
         QuickAccessTab.OVERLAY -> overlayItems(settings, dispatch)
         QuickAccessTab.SYSTEM -> systemItems(stats, sliderLocal, dispatch)
@@ -668,15 +668,15 @@ private fun performanceItems(
     PowerTier.entries.forEachIndexed { i, t ->
         items += modeRadioItem(t.label, t.tagline, selectedMode == i + 1) { onAction(QuickAccessAction.SetTier(t)) }
     }
-    // "Stock — don't tune": the explicit hands-off mode. Per-game = the AUTO_OFF binding (sticks even when the
-    // global default is on — e.g. don't tune a benchmark); All-games = the global default off. Gives the old
-    // "nothing selected" state a real identity.
-    val stockSelected = if (perGame) PerAppConfig.isAutoOff(perApp?.profileBinding) else !autoOn && tier == null
-    items += modeRadioItem(
-        "Stock",
-        if (perGame) "Don't tune this game" else "No tuning by default",
-        stockSelected,
-    ) { if (!stockSelected) onAction(QuickAccessAction.SetStockMode) }
+    // "Stock — don't tune": the explicit hands-off mode for ONE game = the AUTO_OFF binding (sticks even when the global
+    // default is on — e.g. don't tune a benchmark). Not in the Global scope: there it changed nothing under a tier and
+    // could never show as selected; the main switch is what turns tuning off everywhere.
+    if (perGame) {
+        val stockSelected = com.kei.pulse.model.StockBinding.isStock(perApp?.profileBinding)
+        items += modeRadioItem("Stock", "Don't tune this game", stockSelected) {
+            if (!stockSelected) onAction(QuickAccessAction.SetStockMode)
+        }
+    }
     // Gate on the SELECTED MODE being Custom (AutoTDP outranks the tier, same precedence as the radio list) —
     // gating on `tier` alone left these stuck open after picking AutoTDP in Global scope, because the global
     // activeTierLabel stays "Custom" (it's never null) even while AutoTDP is the active mode.
@@ -714,7 +714,12 @@ private fun performanceItems(
     }
     if (autoOn) {
         val fps = if (perGame) QuickAccessPerApp.effectiveFps(perApp, settings.autoTdpFpsTarget) else settings.autoTdpFpsTarget
-        items += chipNavItem("Target", fpsOptions.map { it.toString() }, fpsOptions.indexOf(fps)) { i ->
+        // Only for the target the running session really holds — not one just picked and still being applied.
+        val hold = stats.autoTdp?.takeIf { it.targetFps == fps }?.runsAtFps
+        items += chipNavItem(
+            "Target", fpsOptions.map { it.toString() }, fpsOptions.indexOf(fps),
+            hint = com.kei.pulse.model.AutoTdpNote.holdHint(fps, hold, fpsOptions),
+        ) { i ->
             onAction(QuickAccessAction.SetFpsTarget(fpsOptions[i]))
         }
         val bias = if (perGame) QuickAccessPerApp.effectiveBias(perApp, settings.autoTdpBias) else settings.autoTdpBias
@@ -727,10 +732,11 @@ private fun performanceItems(
     return items
 }
 
-private fun fanItems(settings: AppSettings, onAction: (QuickAccessAction) -> Unit): List<NavItem> {
+private fun fanItems(settings: AppSettings, liveFanMode: Int?, onAction: (QuickAccessAction) -> Unit): List<NavItem> {
     val items = mutableListOf<NavItem>()
     val modes = FanController.MODES
-    items += chipNavItem("Fan mode", modes.map { it.label }, modes.indexOfFirst { it.value == settings.managedFanMode }) { i ->
+    val marked = FanSelection.of(modes.map { it.value }, settings.managedFanMode, liveFanMode)
+    items += chipNavItem("Fan mode", modes.map { it.label }, marked.index, marked.filled) { i ->
         onAction(QuickAccessAction.SetFanMode(modes[i].value))
     }
     if (settings.managedFanMode == FanController.CUSTOM) {
@@ -780,14 +786,38 @@ private fun overlayItems(settings: AppSettings, onAction: (QuickAccessAction) ->
     add(chipNavItem("Layout", OverlayPreset.entries.map { it.label }, OverlayPreset.entries.indexOf(settings.overlayPreset)) { i ->
         onAction(QuickAccessAction.SetOverlayPreset(OverlayPreset.entries[i]))
     })
-    // Size of the floating layouts (the docked Compact bar has none); each layout keeps its own.
+    // Size and place of the shown layout; each layout keeps its own size, Compact and the panels their own place.
     val preset = settings.overlayPreset
-    if (OverlayScale.appliesTo(preset)) {
-        val size = OverlayScale.of(settings, preset)
-        add(stepperNavItem("Size", "$size%") { d ->
-            val next = OverlayScale.stepped(size, d)
-            if (next != size) onAction(QuickAccessAction.SetOverlayScale(preset, next))
-        })
+    val size = OverlayScale.of(settings, preset)
+    add(stepperNavItem("Size", "$size%") { d ->
+        val next = OverlayScale.stepped(size, d)
+        if (next != size) onAction(QuickAccessAction.SetOverlayScale(preset, next))
+    })
+    val anchor = com.kei.pulse.model.OverlayPlacement.of(settings, preset).anchor
+    add(stepperNavItem("Position", anchor.label) { d ->
+        val next = com.kei.pulse.model.OverlayPlacement.stepped(anchor, d)
+        if (next != anchor) onAction(QuickAccessAction.SetOverlayAnchor(preset, next))
+    })
+    if (settings.overlayEnabled) {
+        val move = { onAction(QuickAccessAction.MoveOverlay) }
+        add(NavItem(render = { focused -> QaFocusRow(focused) { QaMoveOverlayRow(move) } }, onActivate = move))
+    }
+}
+
+/** "Move overlay": closes the bar and hands the controller to the overlay's move bar (drag, or nudge with the D-pad). */
+@Composable
+private fun QaMoveOverlayRow(onClick: () -> Unit) {
+    val s = LocalPulseStyle.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text("Move overlay", style = bodyStyle(15.sp, s.ink, FontWeight.Medium))
+            Text("Drag it, or nudge with the D-pad", style = metaStyle(12.sp))
+        }
+        // The same A as the footer's "A Select" (a drawn ring, not a text symbol).
+        ButtonHint("A", s.good, "Move")
     }
 }
 
@@ -855,8 +885,26 @@ private fun scopeNavItem(
     )
 }
 
-private fun chipNavItem(label: String, options: List<String>, selectedIndex: Int, filled: Boolean = true, onPick: (Int) -> Unit) = NavItem(
-    render = { focused -> QaFocusRow(focused) { QaSegmentedRow(label, options, selectedIndex, filled, onPick) } },
+private fun chipNavItem(
+    label: String,
+    options: List<String>,
+    selectedIndex: Int,
+    filled: Boolean = true,
+    hint: String? = null,
+    onPick: (Int) -> Unit,
+) = NavItem(
+    render = { focused ->
+        QaFocusRow(focused) {
+            if (hint == null) {
+                QaSegmentedRow(label, options, selectedIndex, filled, onPick)
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    QaSegmentedRow(label, options, selectedIndex, filled, onPick)
+                    Text(hint, style = metaStyle(11.5.sp).copy(color = com.kei.pulse.ui.theme.LocalPulseStyle.current.warn))
+                }
+            }
+        }
+    },
     // A is reserved for modes/toggles/buttons; a segmented selector is adjusted with D-pad LEFT/RIGHT. Touch
     // still taps a chip directly.
     onActivate = {},
@@ -1030,6 +1078,8 @@ private fun flashLabel(a: QuickAccessAction): String? = when (a) {
     is QuickAccessAction.SetOverlayEnabled -> "Overlay ${if (a.enabled) "on" else "off"}"
     is QuickAccessAction.SetOverlayPreset -> "Overlay ${a.preset.label}"
     is QuickAccessAction.SetOverlayScale -> "${a.preset.label} size ${a.percent}%"
+    is QuickAccessAction.SetOverlayAnchor -> "${a.preset.label}: ${a.anchor.label.lowercase()}"
+    QuickAccessAction.MoveOverlay -> null // the bar closes
     is QuickAccessAction.SetBrightness, is QuickAccessAction.SetVolume -> null
     is QuickAccessAction.SetScope -> null
 }

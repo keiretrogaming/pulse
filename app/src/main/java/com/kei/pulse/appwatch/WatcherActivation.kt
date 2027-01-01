@@ -37,6 +37,14 @@ object WatcherActivation {
         return foregroundFree || (needsForeground && hasUsageAccess)
     }
 
+    /**
+     * Does opening PULSE start the watcher? Whenever something that is on needs it: after a force-stop, or right after
+     * Usage access was granted from the banner, only a saved per-game profile used to start it, so AutoTDP, the Custom
+     * fan, the lights and the overlay read "on" with nothing running (2026-12-21 review).
+     */
+    fun startsOnOpen(perAppEnabled: Boolean, hasPerAppConfigs: Boolean, settings: AppSettings, hasUsageAccess: Boolean): Boolean =
+        settings.pulseEnabled && shouldRun(perAppEnabled, hasPerAppConfigs, settings, hasUsageAccess)
+
     /** Is any feature on that needs to know the app in front (and so needs Usage Access)? */
     fun needsForeground(perAppEnabled: Boolean, hasPerAppConfigs: Boolean, settings: AppSettings): Boolean =
         perAppEnabled || hasPerAppConfigs ||

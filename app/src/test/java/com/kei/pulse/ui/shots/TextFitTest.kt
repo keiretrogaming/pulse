@@ -266,6 +266,36 @@ class TextFitTest {
     @Test fun settingsFont15Eclipse() { RuntimeEnvironment.setFontScale(1.5f); settings(PulseThemeId.ECLIPSE) }
     @Test fun gamesFont15Eclipse() { RuntimeEnvironment.setFontScale(1.5f); games(PulseThemeId.ECLIPSE) }
 
+    /** The storage tile's last line (when the chip was made), at its longest, in every theme and text size. */
+    @Test fun storageTileKeepsItsLastLine() = storageTile(1f, 1.3f, 1.5f, dateAtNormalSize = true)
+
+    /** The Retroid Pocket Nova; its Android 13 stops at 1.3. */
+    @Test @Config(qualifiers = ControllerPagesTest.NOVA) fun storageTileKeepsItsLastLineNova() = storageTile(1f, 1.3f, dateAtNormalSize = false)
+
+    private fun storageTile(vararg scales: Float, dateAtNormalSize: Boolean) {
+        rule.mainClock.autoAdvance = false
+        val fixed = com.kei.pulse.model.DeviceSpecs.Fixed(
+            model = "Odin3", socModel = "CQ8725S", ufsSpec = "0x0400", ufsLifeA = "0x01", ufsLifeB = "0x01", ufsEol = "0x01",
+            ufsMade = "0x0923",
+        )
+        var look by mutableStateOf(PulseThemeId.entries.first() to 1f)
+        rule.setContent {
+            val base = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(base.density, look.second)) {
+                key(look) { ShotScreens.DeviceInfo(AppSettings(themeId = look.first), fixed) }
+            }
+        }
+        val problems = mutableListOf<String>()
+        for (t in PulseThemeId.entries) for (scale in scales) {
+            switchTo(1_500) { look = t to scale }
+            val foot = rule.textLayouts().filter { it.layoutInput.text.text.startsWith("Made ") }
+            if (foot.isEmpty()) problems += "$t $scale: no line"
+            if (dateAtNormalSize && scale == 1f && foot.none { "Made in September 2023" in it.layoutInput.text.text }) problems += "$t: no date"
+            problems += foot.filter { isCutOff(it) }.map { "$t $scale: \"${it.layoutInput.text.text}\"" }
+        }
+        assertAllFit(problems)
+    }
+
     @Test fun railHoldsAtTheOdinsLargestFont() {
         rule.mainClock.autoAdvance = false
         var theme by mutableStateOf(PulseThemeId.entries.first())
@@ -641,6 +671,10 @@ class TextFitTest {
             // than the hot fixture's, whose long note widens it).
             OsdCase(OverlayPreset.DETAILED, true, 100, presetOnly = true),
             OsdCase(OverlayPreset.DETAILED, true, 100, presetOnly = true, hot = false),
+            // The game ignores the picked fps: Detailed gains the note.
+            OsdCase(OverlayPreset.DETAILED, true, 100, presetOnly = true, hot = false, runsAt = 60),
+            OsdCase(OverlayPreset.DETAILED, true, 100, hot = false, runsAt = 60),
+            OsdCase(OverlayPreset.FULL, true, 100, hot = false, runsAt = 60),
             OsdCase(OverlayPreset.FULL, true, 100),
             OsdCase(OverlayPreset.FULL, false, 100),
             OsdCase(OverlayPreset.FULL, true, OverlayScale.MIN),
@@ -656,9 +690,9 @@ class TextFitTest {
                             .testTag("osd"),
                     ) {
                         key(state) {
-                            val (preset, locked, size, presetOnly, hot) = states[state]
+                            val (preset, locked, size, presetOnly, hot, runsAt) = states[state]
                             OverlayBody(
-                                ShotScreens.osdStats(59f, hot = hot),
+                                ShotScreens.osdStats(59f, hot = hot, targetFps = if (runsAt == null) 60 else 40, runsAt = runsAt),
                                 OverlayConfig(preset, 90, locked, if (presetOnly) preset.elements else all, size, size),
                             )
                         }
@@ -668,20 +702,20 @@ class TextFitTest {
         }
         val problems = mutableListOf<String>()
         val fullHeights = mutableMapOf<Int, Float>()
-        states.forEachIndexed { i, (preset, locked, size, presetOnly, hot) ->
+        states.forEachIndexed { i, (preset, locked, size, presetOnly, hot, runsAt) ->
             switchTo { state = i }
-            val own = (if (presetOnly && preset != OverlayPreset.COMPACT) " (preset elements)" else "") + (if (hot) "" else " cool")
+            val own = (if (presetOnly && preset != OverlayPreset.COMPACT) " (preset elements)" else "") + (if (hot) "" else " cool") + (if (runsAt == null) "" else " not holding")
             val where = "${preset.name}$own${if (locked) "" else " unlocked"}${if (size != 100) " at $size%" else ""}"
             problems += rule.clippedTexts().map { "$where: \"$it\"" }
             if (preset == OverlayPreset.DETAILED) problems += rule.fpsStatsTouchingTrace().map { "$where: $it" }
             val bounds = rule.onNodeWithTag("osd").getBoundsInRoot()
             val width = bounds.right - bounds.left
-            // Guard against reading a stale layout: Compact spans the screen, the panels are ~300 dp.
-            assertTrue("$where measured the wrong layout ($width wide)", (preset == OverlayPreset.COMPACT) == (width > 600.dp))
+            // Guard against reading a stale layout: the Compact bar is ~500 dp wide, the panels at most ~312 dp.
+            assertTrue("$where measured the wrong layout ($width wide)", (preset == OverlayPreset.COMPACT) == (width > 400.dp))
             val height = bounds.bottom - bounds.top
             val limit = if (locked) SCREEN_HEIGHT - OSD_HEIGHT_SLACK else SCREEN_HEIGHT
             if (height > limit) problems += "$where: $height tall, more than $limit"
-            if (preset == OverlayPreset.FULL && locked) fullHeights[size] = height.value
+            if (preset == OverlayPreset.FULL && locked && runsAt == null) fullHeights[size] = height.value
         }
         // The size setting really shrinks the panel (to about its percent; the 6 dp window margin scales too).
         val full = fullHeights.getValue(100)
@@ -767,6 +801,7 @@ class TextFitTest {
         val size: Int,
         val presetOnly: Boolean = false,
         val hot: Boolean = true,
+        val runsAt: Int? = null,
     )
 
     private companion object {

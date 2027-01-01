@@ -57,6 +57,14 @@ data class FanHardware(
             ),
         )
 
+        /**
+         * Retroid Pocket Duo Lite Plus: the same node and modes on Retroid's own scale. Its fan page calls a duty of 9000
+         * "30 %", so full speed is 30000, and there is no `period` file to read that from. Never write 40000 or more there:
+         * ONE such write answers EBUSY and locks the driver until a restart; every later speed is refused, and a fan switched
+         * off (each sleep) stays off (reproduced with PULSE closed, 2026-12-26; 39900 was still fine).
+         */
+        val DUO_LITE_PLUS = AYN.copy(name = "Retroid Duo gpio5_pwm2", periodPath = null, fixedPeriod = 30_000)
+
         const val AYANEO_HWMON_DIR = "/sys/devices/platform/soc/soc:pwm-fan/hwmon"
 
         fun ayaneo(hwmon: String): FanHardware = FanHardware(
@@ -70,19 +78,25 @@ data class FanHardware(
             modes = listOf(FanMode(FanController.SMART, "AYANEO"), FanMode(FanController.CUSTOM, "Custom")),
         )
 
-        /** AYANEO hardware gets its pwm-fan (the listed hwmon dir, else hwmon0); everything else, unknown included, AYN. */
-        fun resolve(manufacturer: String?, hwmonDirs: List<String>?): FanHardware =
+        /**
+         * AYANEO hardware gets its pwm-fan (the listed hwmon dir, else hwmon0), the Duo Lite Plus (by its exact [model]) its
+         * own scale; everything else, unknown included, AYN.
+         */
+        fun resolve(manufacturer: String?, hwmonDirs: List<String>?, model: String? = null): FanHardware =
             if (manufacturer?.trim()?.equals("AYANEO", ignoreCase = true) == true) {
                 ayaneo(hwmonDirs.orEmpty().filter { it.startsWith("hwmon") }.minOrNull() ?: "hwmon0")
+            } else if (DeviceProfiles.isDuoLitePlus(model)) {
+                DUO_LITE_PLUS
             } else {
                 AYN
             }
 
         /** This device's fan, decided once per process. JVM unit tests (no Build values) get [AYN]. */
-        val current: FanHardware by lazy {
-            runCatching {
-                resolve(android.os.Build.MANUFACTURER, java.io.File(AYANEO_HWMON_DIR).list()?.toList())
-            }.getOrDefault(AYN)
-        }
+        val current: FanHardware by lazy { detect() }
+
+        /** What this device's own name says its fan is. */
+        fun detect(): FanHardware = runCatching {
+            resolve(android.os.Build.MANUFACTURER, java.io.File(AYANEO_HWMON_DIR).list()?.toList(), android.os.Build.MODEL)
+        }.getOrDefault(AYN)
     }
 }

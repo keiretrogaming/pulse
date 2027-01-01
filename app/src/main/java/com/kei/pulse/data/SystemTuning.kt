@@ -3,6 +3,7 @@ package com.kei.pulse.data
 import android.content.Context
 import android.hardware.display.DisplayManager
 import android.view.Display
+import com.kei.pulse.model.BatteryMath
 import com.kei.pulse.model.CpuPolicyInfo
 import com.kei.pulse.model.DeviceProfiles
 import com.kei.pulse.model.RefreshRatePlan
@@ -20,30 +21,21 @@ object BatteryReader {
     /** Live system draw in watts and whether the battery is actually discharging. */
     fun drawSnapshot(): Pair<Float?, Boolean> {
         val status = cat("/sys/class/power_supply/battery/status")
-        val isDischarging = status == null || status.equals("Discharging", ignoreCase = true)
         val ua = cat("/sys/class/power_supply/battery/current_now")?.toLongOrNull()
         val uv = cat("/sys/class/power_supply/battery/voltage_now")?.toLongOrNull()
-        val watts = if (ua != null && uv != null && uv > 0) {
-            (kotlin.math.abs(ua) / 1_000_000.0 * (uv / 1_000_000.0)).toFloat().takeIf { it > 0f }
-        } else {
-            null
-        }
-        return watts to isDischarging
+        return BatteryMath.watts(ua, uv) to BatteryMath.isDischarging(status)
     }
 
-    /** Full-battery energy in Wh: energy_full when exposed, else charge_full × 3.85 V nominal. */
-    fun capacityWh(): Float? {
-        cat("/sys/class/power_supply/battery/energy_full")?.toLongOrNull()
-            ?.takeIf { it > 0 }
-            ?.let { return it / 1_000_000f }
-        val uah = cat("/sys/class/power_supply/battery/charge_full")?.toLongOrNull()
-            ?: cat("/sys/class/power_supply/battery/charge_full_design")?.toLongOrNull()
-        return uah?.takeIf { it > 0 }?.let { (it / 1_000_000f) * 3.85f }
-    }
+    /** Full-battery energy in Wh, read from the battery chip ([BatteryMath.capacityWh]). */
+    fun capacityWh(): Float? = BatteryMath.capacityWh(
+        energyFullUwh = cat("/sys/class/power_supply/battery/energy_full")?.toLongOrNull(),
+        chargeFullUah = cat("/sys/class/power_supply/battery/charge_full")?.toLongOrNull(),
+        ratedUah = cat("/sys/class/power_supply/battery/charge_full_design")?.toLongOrNull(),
+    )
 }
 
 /** Per-cluster CPU governor control. Reversible (set back to Balanced). */
-class GovernorController {
+open class GovernorController {
     fun readGovernor(policy: CpuPolicyInfo): String? = cat("${policy.policyPath}/scaling_governor")
 
     fun availableGovernors(policy: CpuPolicyInfo): List<String> =
@@ -58,7 +50,7 @@ class GovernorController {
     }
 
     /** Applies the first supported candidate of [option] to every CPU policy; returns it. */
-    fun setGovernor(policies: List<CpuPolicyInfo>, option: GovernorOption): String? {
+    open fun setGovernor(policies: List<CpuPolicyInfo>, option: GovernorOption): String? {
         val cpu = policies.filterNot { it.isGpu }
         if (cpu.isEmpty()) return null
         val avail = availableGovernors(cpu.first())
@@ -115,7 +107,11 @@ data class GovernorOption(val label: String, val candidates: List<String>)
  * `Display.getMode()` API (no shell parsing). A null [context] (unit tests / legacy construction) behaves
  * as single-display.
  */
-class RefreshRateController(context: Context? = null) {
+class RefreshRateController(
+    context: Context? = null,
+    /** The root call [setRate] writes through. A parameter only so a test can make it fail; the app uses the default. */
+    private val root: (String) -> Result<String?> = RootSupport::runRootCommandResult,
+) {
     private val displayManager =
         context?.applicationContext?.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
 
@@ -137,6 +133,18 @@ class RefreshRateController(context: Context? = null) {
         val displays = displayManager?.displays ?: return@lazy false
         displays.size >= 2 && displays.any { it.name == SECOND_PANEL_NAME }
     }
+
+    /**
+     * The Retroid Pocket Duo Lite Plus: both built-in screens are fixed at 60 Hz and left to Android, so PULSE writes no
+     * refresh setting there at all (a global write's effect on its second screen is unproven; there is nothing to gain).
+     */
+    private val systemManagedPanels: Boolean by lazy { DeviceProfiles.isDuoLitePlus(android.os.Build.MODEL) }
+
+    /**
+     * A second built-in screen (the Thor, the Duo Lite Plus): the foreground and fps readers ignore what that screen shows.
+     * Unlike [isDualInternal], this says nothing about HOW refresh is written.
+     */
+    val hasSecondScreen: Boolean get() = dualInternalDisplay || systemManagedPanels
 
     private fun mainMode(): Display.Mode? =
         runCatching { displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.mode }.getOrNull()
@@ -214,12 +222,16 @@ class RefreshRateController(context: Context? = null) {
     val isDualInternal: Boolean get() = dualInternalDisplay
 
     /**
-     * Single-panel only: true when `peak_refresh_rate` has never been set (the shell prints `null`). A FAILED
-     * read is NOT "unset" — it returns false, so PULSE never deletes a setting it simply couldn't read.
+     * Single-panel only: true when `peak_refresh_rate` has never been set (the shell prints `null`, which the root layer
+     * already turns into a null reply — comparing with "null" could never match). A FAILED read is NOT "unset" — it
+     * returns false, so PULSE never deletes a setting it simply couldn't read.
      */
-    fun peakSettingUnset(): Boolean =
-        !dualInternalDisplay &&
-            RootSupport.runRootCommand("settings get system peak_refresh_rate")?.trim() == "null"
+    fun peakSettingUnset(): Boolean {
+        if (dualInternalDisplay) return false
+        val read = root("settings get system peak_refresh_rate")
+        val value = read.getOrNull()?.trim()
+        return read.isSuccess && (value.isNullOrEmpty() || value == "null")
+    }
 
     /**
      * Put a CAPTURED rate back (single-panel): [RefreshRatePlan.UNSET_HZ] deletes PULSE's write (the setting
@@ -228,6 +240,7 @@ class RefreshRateController(context: Context? = null) {
      */
     fun restoreCaptured(hz: Int) {
         if (dualInternalDisplay) return // dual-internal hands back by CLEARING the preference, never a rate
+        if (systemManagedPanels) return // Android owns both panels there: PULSE never wrote a rate to hand back
         if (hz == RefreshRatePlan.UNSET_HZ) {
             RootSupport.runRootCommand(RefreshRatePlan.UNSET_COMMAND)
             com.kei.pulse.data.PulseLog.i("PulseRefresh", "restore — refresh setting was never set; PULSE's write deleted")
@@ -237,6 +250,12 @@ class RefreshRateController(context: Context? = null) {
     }
 
     fun setRate(hz: Int): Boolean {
+        if (systemManagedPanels) {
+            // Nothing is written; the rate is "set" only if the fixed panel already runs at it.
+            val fixed = hz in panelRatesLive()
+            com.kei.pulse.data.PulseLog.d("PulseRefresh", "setRate($hz) skipped — Android manages both screens here (fixed=$fixed)")
+            return fixed
+        }
         val mode = if (dualInternalDisplay) mainMode() else null
         val cmd = RefreshRatePlan.setRateCommand(
             dualInternalDisplay,
@@ -250,14 +269,18 @@ class RefreshRateController(context: Context? = null) {
             com.kei.pulse.data.PulseLog.w("PulseRefresh", "setRate($hz) skipped — main-panel mode unreadable on dual-display device")
             return false
         }
-        RootSupport.runRootCommand(cmd)
+        // The real outcome: 2.0.5 returned true even when the write failed, so the screen showed a rate the panel
+        // didn't have (2026-12-21 review).
+        val ok = root(cmd).isSuccess
         // Durable: which path applied the rate. The branch IS the safety story — "preferred-mode" never touches
         // the Screen-2-unsafe globals; "legacy-globals" is single-panel only. A pulled log must show this.
-        com.kei.pulse.data.PulseLog.i(
-            "PulseRefresh",
-            "setRate($hz) via ${if (dualInternalDisplay) "preferred-mode (main panel only)" else "legacy globals"}",
-        )
-        return true
+        val path = if (dualInternalDisplay) "preferred-mode (main panel only)" else "legacy globals"
+        if (ok) {
+            com.kei.pulse.data.PulseLog.i("PulseRefresh", "setRate($hz) via $path")
+        } else {
+            com.kei.pulse.data.PulseLog.w("PulseRefresh", "setRate($hz) via $path FAILED — the root write didn't go through")
+        }
+        return ok
     }
 
     /**
@@ -400,6 +423,11 @@ data class TelemetrySnapshot(
     val ramUsedMb: Int? = null,
     val ramTotalMb: Int? = null,
     val ramUsedPercent: Int? = null,
+    /**
+     * The GPU limit the vendor's own mode holds (`devfreq/max_freq`, Hz) — read only where the vendor keeps its own modes
+     * (AYANEO: Streaming holds 734 MHz there, which PULSE's power-level cap cannot lift). Null elsewhere.
+     */
+    val gpuVendorMaxHz: Long? = null,
 )
 
 /**
@@ -444,7 +472,11 @@ private fun reportCpuLoadUnavailable(why: String) {
  * failed or malformed batch falls back to the per-value reads for that tick. Null (the ViewModel, tests) keeps the
  * per-value reads.
  */
-class TelemetryReader(private val scriptDir: java.io.File? = null) {
+class TelemetryReader(
+    private val scriptDir: java.io.File? = null,
+    /** Also read the vendor mode's GPU limit ([TelemetrySnapshot.gpuVendorMaxHz]) — AYANEO only; off = paths unchanged. */
+    private val readsVendorGpuLimit: Boolean = false,
+) {
     // Resolved once: which thermal zones report CPU / GPU temperature, found via the
     // single-value reads that work reliably (the shell chokes on multi-line loops).
     private var zonesResolved = false
@@ -609,6 +641,7 @@ class TelemetryReader(private val scriptDir: java.io.File? = null) {
         policies.filterNot { it.isGpu }.forEach { add("${it.policyPath}/scaling_cur_freq") }
         policies.firstOrNull { it.isGpu }?.policyPath?.let { root ->
             GPU_NODES.forEach { add("$root/$it") }
+            if (readsVendorGpuLimit) add("$root/$VENDOR_GPU_LIMIT_NODE")
         }
         BATTERY_NODES.forEach { add(it) }
         cpuZone?.let { add("$it/temp") }
@@ -683,16 +716,12 @@ class TelemetryReader(private val scriptDir: java.io.File? = null) {
         val battery = node("/sys/class/power_supply/battery/capacity")?.toIntOrNull()
         // Unknown/missing status defaults to discharging so behaviour matches pre-status builds.
         val status = node("/sys/class/power_supply/battery/status")
-        val isDischarging = status == null || status.equals("Discharging", ignoreCase = true)
+        val isDischarging = BatteryMath.isDischarging(status)
 
         val currentUa = node("/sys/class/power_supply/battery/current_now")?.toLongOrNull()
-        val drawMa = currentUa?.let { (kotlin.math.abs(it) / 1000L).toInt() }?.takeIf { it > 0 }
+        val drawMa = BatteryMath.milliamps(currentUa)
         val voltageUv = node("/sys/class/power_supply/battery/voltage_now")?.toLongOrNull()
-        val drawW = if (currentUa != null && voltageUv != null && voltageUv > 0) {
-            (kotlin.math.abs(currentUa) / 1_000_000.0 * (voltageUv / 1_000_000.0)).toFloat().takeIf { it > 0f }
-        } else {
-            null
-        }
+        val drawW = BatteryMath.watts(currentUa, voltageUv)
 
         return TelemetrySnapshot(
             cpuClocksMhz = cpu,
@@ -714,12 +743,20 @@ class TelemetryReader(private val scriptDir: java.io.File? = null) {
             ramUsedMb = ram.first,
             ramTotalMb = ram.second,
             ramUsedPercent = ram.third,
+            gpuVendorMaxHz = if (readsVendorGpuLimit) {
+                gpuRoot?.let { node("$it/$VENDOR_GPU_LIMIT_NODE")?.toLongOrNull() }
+            } else {
+                null
+            },
         )
     }
 
     private companion object {
         /** Under the GPU root: every node [read] uses (incl. the clock fallback and the kgsl temp fallback). */
         val GPU_NODES = listOf("gpuclk", "devfreq/cur_freq", "max_pwrlevel", "min_pwrlevel", "gpu_busy_percentage", "temp")
+
+        /** The devfreq limit AYANEO's modes set (read only with [readsVendorGpuLimit]). */
+        const val VENDOR_GPU_LIMIT_NODE = "devfreq/max_freq"
         val BATTERY_NODES = listOf(
             "/sys/class/power_supply/battery/capacity",
             "/sys/class/power_supply/battery/status",
@@ -772,8 +809,7 @@ object PowerEstimator {
 /** CPU minimum-frequency floor via per-policy `scaling_min_freq`. Reversible (0 = lowest OPP). */
 class CpuFloorController {
     /**
-     * Raise each non-prime cluster's `scaling_min` to a percentage of its max, or (on `percent <= 0`)
-     * reset every cluster's min to its lowest OPP.
+     * Raise each non-prime cluster's `scaling_min` to a percentage of its max, or (on `percent <= 0`) take that floor off.
      *
      * Lock discipline — this is deliberately PRIME-EXCLUSIVE on a raise (approach A):
      *  - The PRIME cluster's `scaling_min` is owned exclusively by the cap apply path (it lowers the prime
@@ -786,15 +822,14 @@ class CpuFloorController {
      *    so a floor can never raise that cluster's min above its own cap (which the kernel would otherwise
      *    reject / clamp the cap up to satisfy). We only touch each cluster's min (writable 644), never its
      *    max, so the perf cap keeps biting.
-     *  - On reset (`percent <= 0`) every CPU cluster's min (prime included) goes back to its lowest OPP, as
-     *    before — clearing a floor must hand min control fully back.
+     *  - Off (`percent <= 0`) drops the clusters a floor can raise to their lowest real step ([dropStatements]), and leaves
+     *    the prime's min alone here too.
      */
     fun setFloor(policies: List<CpuPolicyInfo>, percent: Int): Boolean {
         val cpu = policies.filterNot { it.isGpu }
         if (cpu.isEmpty()) return false
-        // Clearing the floor resets every cluster (incl. prime) to its lowest OPP — unchanged behaviour.
         if (percent <= 0) {
-            RootSupport.runRootStatements(resetStatements(cpu))
+            dropFloor(cpu)
             return true
         }
         // Raise: skip the PRIME (its min is the cap apply's 444-locked node) and clamp the rest to <= cap.
@@ -811,12 +846,22 @@ class CpuFloorController {
         return true
     }
 
+    /** See [dropStatements]. */
+    fun dropFloor(policies: List<CpuPolicyInfo>) {
+        RootSupport.runRootStatements(dropStatements(policies))
+    }
+
     companion object {
-        /** Reset every CPU cluster's min to its lowest OPP (writable 644) — packed, so every cluster lands. */
-        fun resetStatements(cpu: List<CpuPolicyInfo>): List<String> =
-            cpu.filterNot { it.isGpu }.flatMap { p ->
+        /**
+         * Take a floor PULSE raised off the clusters it raised (never the prime: its min belongs to the cap apply) — for a
+         * tier picked from the tile, Quick Access or a game's profile. To the lowest real step, not [CpuPolicyInfo.minFreq]:
+         * that is what the node held when PULSE started, possibly the raised floor itself. Send it ONLY when a floor was
+         * set: otherwise it would erase the vendor's own in-game floor.
+         */
+        fun dropStatements(cpu: List<CpuPolicyInfo>): List<String> =
+            floorableClusters(cpu.filterNot { it.isGpu }).flatMap { p ->
                 val path = "${p.policyPath}/scaling_min_freq"
-                listOf("chmod 666 $path", "echo ${p.minFreq} > $path", "chmod 644 $path")
+                listOf("chmod 666 $path", "echo ${p.supportedFrequencies.minOrNull() ?: p.minFreq} > $path", "chmod 644 $path")
             }
 
         /** The CPU clusters a raise may floor: every cluster EXCEPT the prime (highest-freq policy). */

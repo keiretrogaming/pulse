@@ -38,6 +38,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -66,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -99,6 +101,7 @@ import com.kei.pulse.ui.v2.TuneHeader
 import com.kei.pulse.ui.v2.fadeBelow
 import com.kei.pulse.ui.v2.hasMoreBelow
 import com.kei.pulse.ui.v2.padScroll
+import com.kei.pulse.ui.v2.pulseFocusRing
 import kotlinx.coroutines.delay
 
 private const val NEW_PROFILE_DIALOG_ID = "__new_profile__"
@@ -192,12 +195,16 @@ fun MainTunerScreen(
         onErrorMessageShown = onErrorMessageShown,
     )
 
-    LaunchedEffect(Unit) {
-        onRefreshSystemControls()
-        onRefreshLiveValues()
-        while (true) {
-            delay(1_000)
-            onRefreshLiveValues()
+    // Only while this screen is visible (STARTED): with PULSE in Recents during a game this kept reading every clock as
+    // root once a second, about doubling PULSE's root calls (its own census: Odin 3 178 -> 345 a minute, 2026-12-21).
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            onRefreshSystemControls()
+            while (true) {
+                onRefreshLiveValues()
+                delay(1_000)
+            }
         }
     }
 
@@ -208,7 +215,6 @@ fun MainTunerScreen(
     val drawHistory = liveTelemetry.drawHistory
     // The fan poll runs only while this screen is visible (STARTED): with PULSE in Recents during a game it must
     // not keep issuing root reads (a LaunchedEffect `delay` loop is not paused when the activity stops).
-    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     // The Fan page (the Fan card's Edit) shows in place of this page; Back, B or Done returns to Edit.
     var fanPageOpen by rememberSaveable { mutableStateOf(false) }
     val fanEditFocus = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -231,10 +237,11 @@ fun MainTunerScreen(
     }
     // Kept across the Fan page, so Tune comes back where it was.
     val tuneScroll = rememberScrollState()
+    val modePicks = remember(tuneScroll) { com.kei.pulse.ui.v2.ModePickHold(tuneScroll) }
 
     // The page only: the rail and background around it are the app frame's (PulsePages).
-    Box(Modifier.fillMaxSize()) {
-        if (fanPageOpen) {
+    Box(Modifier.fillMaxSize().onGloballyPositioned(modePicks::pagePlaced)) {
+        if (fanPageOpen && pulseEnabled) {
             com.kei.pulse.ui.v2.FanPage(
                 mode = fanMode,
                 onSelectMode = onSelectFanMode,
@@ -270,14 +277,14 @@ fun MainTunerScreen(
                     onPulseEnabledChange = onPulseEnabledChange,
                 )
 
-                if (usageAccessMissing) {
+                if (usageAccessMissing && pulseEnabled) {
                     NoticeCard(
                         text = "PULSE needs Usage access to see which game is in front — per-game profiles, AutoTDP " +
                             "and the overlay are paused until it's granted. Tap here to grant it.",
                         onClick = onGrantUsageAccess,
                     )
                 }
-                if (overlayPermissionMissing) {
+                if (overlayPermissionMissing && pulseEnabled) {
                     NoticeCard(
                         text = "PULSE needs \"Display over other apps\" to show the in-game overlay and the Quick Access " +
                             "bar — they can't appear until it's allowed. Tap here, pick PULSE in the list and allow it.",
@@ -301,6 +308,9 @@ fun MainTunerScreen(
                         color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.SemiBold,
                     )
+                } else if (!pulseEnabled) {
+                    // Nothing below is in force while PULSE is off, and its controls would still write to the device.
+                    com.kei.pulse.ui.v2.PulseOffCard(onTurnOn = { onPulseEnabledChange(true) })
                 } else {
                     val hero: @Composable () -> Unit = {
                         LiveHeroCard(
@@ -322,14 +332,16 @@ fun MainTunerScreen(
                         )
                     }
                     val modes: @Composable () -> Unit = {
-                        ModeTiles(
-                            autoTdpOn = autoTdpEnabled,
-                            activeTier = activeTier,
-                            onAutoTdp = { onAutoTdpEnabledChange(true) },
-                            onSelectTier = onSelectTier,
-                            onLeaveAutoTdpForTier = onLeaveAutoTdpForTier,
-                            columns = tileColumns,
-                        )
+                        Box(Modifier.onGloballyPositioned(modePicks::rowPlaced)) {
+                            ModeTiles(
+                                autoTdpOn = autoTdpEnabled,
+                                activeTier = activeTier,
+                                onAutoTdp = { modePicks.picked(); onAutoTdpEnabledChange(true) },
+                                onSelectTier = { modePicks.picked(); onSelectTier(it) },
+                                onLeaveAutoTdpForTier = { modePicks.picked(); onLeaveAutoTdpForTier(it) },
+                                columns = tileColumns,
+                            )
+                        }
                     }
                     val side: @Composable () -> Unit = {
                         CpuGpuCard(policies = state.policies, actualValues = state.actualValues, snap = snap)
@@ -363,16 +375,19 @@ fun MainTunerScreen(
                         // AutoTDP owns the governor and the panel rate (it pins the panel to its maximum mode and
                         // enforces the frame target with a per-app fps cap — see FpsEnforcementPlan), so those
                         // controls hide while it is on rather than show a value the next game silently changes.
-                        if (!autoTdpEnabled) {
-                            PCard(spacing = 14.dp) {
-                                GovernorModule(current = governor, onSelect = onSelectGovernor)
+                        // It never touches the render scale, so that one stays.
+                        // The governor is Custom's: each preset sets its own when picked, and one chosen under a preset was
+                        // neither saved nor kept (the user, 2026-12-26).
+                        PCard(spacing = 14.dp) {
+                            if (!autoTdpEnabled) {
+                                if (activeTier == PowerTier.CUSTOM) GovernorModule(current = governor, onSelect = onSelectGovernor)
                                 RefreshRateModule(current = refreshRate, onSelect = onSelectRefreshRate, options = refreshRateOptions)
-                                ResolutionModule(
-                                    native = nativeDisplay,
-                                    currentScale = resolutionScale,
-                                    onSelect = onSelectResolution,
-                                )
                             }
+                            ResolutionModule(
+                                native = nativeDisplay,
+                                currentScale = resolutionScale,
+                                onSelect = onSelectResolution,
+                            )
                         }
                         if (activeTier == PowerTier.CUSTOM && !autoTdpEnabled) {
                             PCard(spacing = 12.dp) {
@@ -405,7 +420,7 @@ fun MainTunerScreen(
                                 Button(
                                     onClick = { onApplyCurrent(state) },
                                     enabled = !(powerTargetEnabled && !powerTargetCpuOnly),
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.fillMaxWidth().pulseFocusRing(ButtonDefaults.shape),
                                 ) {
                                     Text("Apply manual limits")
                                 }
@@ -450,12 +465,14 @@ fun MainTunerScreen(
                         details()
                     }
                 }
+                com.kei.pulse.ui.v2.ModePickRoom(modePicks)
             }
         
             // "More below" (the power trace and the fan/RGB cards can sit under the fold on a handheld).
             ScrollMoreHint(
                 more = tuneScroll.hasMoreBelow(),
             )
+            com.kei.pulse.ui.v2.ModePickShield(modePicks)
         }
         }
     }
@@ -535,16 +552,22 @@ private fun ScreenNotifications(
     onErrorMessageShown: () -> Unit,
 ) {
     val context = LocalContext.current
+    // One at a time: Android queues them, so after a few quick picks "Restored Custom" came up over a lit Power Saving.
+    val current = remember { arrayOfNulls<Toast>(1) }
+    fun show(text: String, length: Int) {
+        current[0]?.cancel()
+        current[0] = Toast.makeText(context, text, length).also { it.show() }
+    }
 
     LaunchedEffect(state.statusMessage) {
         state.statusMessage?.let {
-            Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
+            show(it, Toast.LENGTH_SHORT)
             onStatusMessageShown()
         }
     }
     LaunchedEffect(state.errorMessage) {
         state.errorMessage?.let {
-            Toast.makeText(context, it, Toast.LENGTH_LONG).show()
+            show(it, Toast.LENGTH_LONG)
             onErrorMessageShown()
         }
     }
@@ -606,7 +629,7 @@ private fun ProfileListSection(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
-            TextButton(onClick = onOpenCreateProfile) {
+            TextButton(onClick = onOpenCreateProfile, modifier = Modifier.pulseFocusRing(ButtonDefaults.shape)) {
                 Icon(
                     Icons.Rounded.Add,
                     contentDescription = null,
@@ -656,6 +679,7 @@ private fun ProfileListSection(
             Button(
                 onClick = onApplySelectedProfile,
                 enabled = canApplySelectedProfile,
+                modifier = Modifier.pulseFocusRing(ButtonDefaults.shape),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 Text(
@@ -711,6 +735,7 @@ private fun ProfileListRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .pulseFocusRing(rowShape)
             .background(containerColor, rowShape)
             .border(BorderStroke(2.dp, borderColor), rowShape)
             .clickable(onClick = onClick)
@@ -758,7 +783,7 @@ private fun ProfileListRow(
             }
         }
         if (showEdit) {
-            IconButton(onClick = onEdit) {
+            IconButton(onClick = onEdit, modifier = Modifier.pulseFocusRing(CircleShape)) {
                 Icon(
                     Icons.Rounded.Edit,
                     contentDescription = "Edit ${profile.name}",
@@ -786,7 +811,7 @@ private fun ReorderControl(
         IconButton(
             onClick = { onMoveProfile(-1) },
             enabled = enabled && canMoveUp,
-            modifier = Modifier.size(32.dp),
+            modifier = Modifier.size(32.dp).pulseFocusRing(CircleShape),
         ) {
             Icon(
                 Icons.Rounded.ExpandLess,
@@ -797,7 +822,7 @@ private fun ReorderControl(
         IconButton(
             onClick = { onMoveProfile(1) },
             enabled = enabled && canMoveDown,
-            modifier = Modifier.size(32.dp),
+            modifier = Modifier.size(32.dp).pulseFocusRing(CircleShape),
         ) {
             Icon(
                 Icons.Rounded.ExpandMore,
@@ -1209,6 +1234,7 @@ private fun NoticeCard(text: String, onClick: (() -> Unit)?) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (onClick != null) Modifier.pulseFocusRing(st.controlShape) else Modifier)
             .clip(st.controlShape)
             .background(st.warn.copy(alpha = 0.10f))
             .border(1.dp, st.warn.copy(alpha = 0.45f), st.controlShape)

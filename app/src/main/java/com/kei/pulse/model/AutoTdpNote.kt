@@ -17,8 +17,12 @@ object AutoTdpNote {
         targetFps: Int,
         budgetCapping: Boolean = false,
         budgetW: Float = limitW,
+        runsAtFps: Int? = null,
     ): String? = when {
         thermalProtecting -> "COOLING · DEVICE OVERHEATING"
+        // the picked fps is not what the game does ([FpsHoldWatch]); [runsAtFps] = what it runs at, always ABOVE the target.
+        // Before the watt cap on purpose: frames are to spare, so "capped at 11 W, try 40 fps" would be wrong advice.
+        runsAtFps != null -> notHolding(targetFps, runsAtFps)
         // THERMAL_BUDGET (2026-11-24): the draw is HELD at the limit, so the overshoot below can't fire — say what the cap
         // costs instead ([limitW] is the budget in force, lowered by heat when it is)
         budgetCapping -> buildString {
@@ -35,6 +39,19 @@ object AutoTdpNote {
             if (targetFps > TIP_FPS) append(" · TRY $TIP_FPS FPS")
         }
         else -> null
+    }
+
+    fun notHolding(targetFps: Int, runsAtFps: Int): String = "$targetFps FPS NOT HOLDING · RUNS AT $runsAtFps"
+
+    /**
+     * The Quick Access line under Target while the game does not hold it: what it does instead, and the offered targets that
+     * do divide its own rate (Loop Hero on the Thor ignores 40 at its 60 Hz and holds 30 perfectly). Null = it holds.
+     */
+    fun holdHint(targetFps: Int, runsAtFps: Int?, options: List<Int>): String? {
+        val at = runsAtFps ?: return null
+        val works = options.filter { it in 1 until at && it != targetFps && at % it == 0 }
+        return "This game isn't holding $targetFps. It runs at $at." +
+            if (works.isEmpty()) "" else " Try ${works.joinToString(" or ")}."
     }
 
     /** 11 -> "11", 12.5 -> "12.5". */

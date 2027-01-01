@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import com.kei.pulse.ui.v2.PSlider
+import com.kei.pulse.ui.v2.pulseFocusRing
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -209,6 +210,7 @@ private fun PulseChip(
     val shape = st.controlShape
     Column(
         modifier = Modifier
+            .pulseFocusRing(shape)
             .clip(shape)
             .background(if (selected) st.accent.copy(alpha = 0.14f) else st.well.copy(alpha = 0.7f))
             .border(1.dp, if (selected) st.accent.copy(alpha = 0.8f) else st.hairline, shape)

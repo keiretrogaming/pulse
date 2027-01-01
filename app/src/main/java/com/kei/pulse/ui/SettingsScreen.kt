@@ -81,7 +81,6 @@ import com.kei.pulse.ui.v2.fadeBelow
 import com.kei.pulse.ui.v2.hasMoreBelow
 import com.kei.pulse.ui.v2.padScroll
 import com.kei.pulse.ui.v2.padThrough
-import com.kei.pulse.ui.v2.pulseFocusRing
 import kotlin.math.roundToInt
 
 private val accentColorOptions = listOf(
@@ -129,9 +128,16 @@ fun SettingsScreen(
     overlayPreset: OverlayPreset = OverlayPreset.COMPACT,
     overlayElements: Set<OverlayElement> = OverlayPreset.COMPACT.elements,
     overlayOpacity: Int = 90,
-    /** The selected layout's size (Detailed / Full only — Compact has none). */
+    /** The selected layout's size. */
     overlayScalePercent: Int = com.kei.pulse.model.OverlayScale.DEFAULT,
     onOverlayScaleChange: (Int) -> Unit = {},
+    /** Where the selected layout sits (Compact and the panels each have their own place). */
+    overlayAnchor: com.kei.pulse.model.OverlayAnchor = com.kei.pulse.model.OverlayAnchor.TOP,
+    onOverlayAnchorChange: (com.kei.pulse.model.OverlayAnchor) -> Unit = {},
+    onResetOverlayPosition: () -> Unit = {},
+    /** True while the overlay is unlocked to be moved; [onMoveOverlay] unlocks (true) or locks (false) it. */
+    overlayUnlocked: Boolean = false,
+    onMoveOverlay: (Boolean) -> Unit = {},
     onOverlayEnabledChange: (Boolean) -> Unit = {},
     onOverlayProfiledOnlyChange: (Boolean) -> Unit = {},
     onOverlayPresetChange: (OverlayPreset) -> Unit = {},
@@ -200,9 +206,8 @@ fun SettingsScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Master switch. Turn OFF to hand every control back to manufacturer stock — " +
-                            "uncapped clocks, Smart fan, restored governor/refresh — and fully stop PULSE. " +
-                            "Do this before uninstalling for a clean device.",
+                        text = "Master switch. Off hands the clocks, fan and joystick lights back to your device and stops " +
+                            "PULSE. Your settings are kept. Turn it off before uninstalling.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
@@ -233,7 +238,7 @@ fun SettingsScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "When enabled, the app will attempt to restore the last applied profile after boot.",
+                        text = "When enabled, the app will attempt to restore the last applied profile after boot. Not used while AutoTDP is your mode: it sets the clocks in each game.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
@@ -409,7 +414,7 @@ fun SettingsScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Applies a game's own profile when you open it, and puts your settings back when you leave. Needs the Usage access permission.",
+                        text = "Applies a game's own profile when you open it, and puts your settings back when you leave. Off keeps your profiles but uses none of them. Needs the Usage access permission.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
@@ -478,7 +483,7 @@ fun SettingsScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Floats live FPS, clocks, temps, power and battery time left over your games and apps. Needs the \"Display over other apps\" permission. While unlocked, drag to reposition and tap LAYOUT to switch the layout; the notification's \"Move overlay\" action toggles the lock during play.",
+                        text = "Floats live FPS, clocks, temps, power and battery time left over your games and apps. Needs the \"Display over other apps\" permission. To place it, pick a position below, or use Move overlay here, in the Quick Access bar or in PULSE's notification.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
@@ -517,21 +522,56 @@ fun SettingsScreen(
             SettingsControlGroup(label = "Layout") {
                 com.kei.pulse.ui.v2.OverlayLayoutCards(selected = overlayPreset, onSelect = onOverlayPresetChange)
             }
-            // Detailed and Full can be shrunk (each keeps its own size); the docked Compact bar has none.
-            if (com.kei.pulse.model.OverlayScale.appliesTo(overlayPreset)) {
-                SettingsControlGroup(label = "${overlayPreset.label} size · $overlayScalePercent%") {
-                    PSlider(
-                        modifier = Modifier.pulseFocusRing(RoundedCornerShape(50)),
-                        value = overlayScalePercent.toFloat(),
-                        onValueChange = { onOverlayScaleChange(it.roundToInt()) },
-                        valueRange = com.kei.pulse.model.OverlayScale.MIN.toFloat()..com.kei.pulse.model.OverlayScale.MAX.toFloat(),
-                        steps = (com.kei.pulse.model.OverlayScale.MAX - com.kei.pulse.model.OverlayScale.MIN) / com.kei.pulse.model.OverlayScale.STEP - 1,
+            // Every layout can be shrunk (each keeps its own size).
+            SettingsControlGroup(label = "${overlayPreset.label} size · $overlayScalePercent%") {
+                PSlider(
+                    value = overlayScalePercent.toFloat(),
+                    onValueChange = { onOverlayScaleChange(it.roundToInt()) },
+                    valueRange = com.kei.pulse.model.OverlayScale.MIN.toFloat()..com.kei.pulse.model.OverlayScale.MAX.toFloat(),
+                    steps = (com.kei.pulse.model.OverlayScale.MAX - com.kei.pulse.model.OverlayScale.MIN) / com.kei.pulse.model.OverlayScale.STEP - 1,
+                )
+            }
+            // Compact and the panels each keep their own place: a picked spot, or where it was dragged.
+            val positionLabel = if (overlayAnchor == com.kei.pulse.model.OverlayAnchor.CUSTOM) {
+                "${overlayPreset.label} position · where you moved it"
+            } else {
+                "${overlayPreset.label} position"
+            }
+            SettingsControlGroup(label = positionLabel) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val spots = com.kei.pulse.model.OverlayAnchor.SPOTS
+                    spots.chunked(3).forEach { row ->
+                        com.kei.pulse.ui.v2.PSegmented(
+                            options = row.map { com.kei.pulse.ui.v2.Seg(it.label) },
+                            selected = row.indexOf(overlayAnchor),
+                            onSelect = { i -> onOverlayAnchorChange(row[i]) },
+                            fill = true,
+                        )
+                    }
+                    if (overlayEnabled) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            com.kei.pulse.ui.v2.GhostButton(
+                                if (overlayUnlocked) "Lock it now" else "Move overlay",
+                                onClick = { onMoveOverlay(!overlayUnlocked) },
+                            )
+                            com.kei.pulse.ui.v2.GhostButton("Reset position", onClick = onResetOverlayPosition)
+                        }
+                    }
+                    Text(
+                        text = if (overlayUnlocked) {
+                            "Ready to move: open your game, then drag the overlay or nudge it with the D-pad. " +
+                                "Press Done (A or B) when it's where you want it."
+                        } else {
+                            "In your game, Move overlay lets you drag the overlay anywhere or nudge it with the D-pad. " +
+                                "Press Done (A or B) to lock it in place. A locked overlay never blocks your taps or controller."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
             SettingsControlGroup(label = "Opacity · $overlayOpacity%") {
                 PSlider(
-                    modifier = Modifier.pulseFocusRing(RoundedCornerShape(50)),
                     value = overlayOpacity.toFloat(),
                     onValueChange = { onOverlayOpacityChange(it.roundToInt()) },
                     valueRange = 40f..100f,
@@ -545,6 +585,7 @@ fun SettingsScreen(
                     elements = overlayElements,
                     opacityPercent = overlayOpacity,
                     scalePercent = overlayScalePercent,
+                    anchor = overlayAnchor,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -792,6 +833,7 @@ fun SettingsScreen(
             elements = overlayElements,
             opacityPercent = overlayOpacity,
             scalePercent = overlayScalePercent,
+            anchor = overlayAnchor,
             modifier = Modifier
                 .width(340.dp)
                 .padding(top = 22.dp, end = 20.dp),

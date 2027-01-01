@@ -44,6 +44,7 @@ class RestoreRetargetTest {
         val old = """{"values":{"0":2227200},"activeTierLabel":"Custom","fanMode":4}"""
         val decoded = json.decodeFromString<PerAppRestoreState>(old)
         assertNull(decoded.reapplyTierOrNull)
+        assertEquals("the Thor gives its panel back, as before", false, decoded.refreshPicked)
         assertEquals(PowerTier.CUSTOM.label, decoded.activeTierLabel)
         // and the new field round-trips
         val round = json.decodeFromString<PerAppRestoreState>(json.encodeToString(captured.retargetedTo(PowerTier.CUSTOM)))

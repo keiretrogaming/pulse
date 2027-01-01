@@ -51,6 +51,7 @@ class MainActivity : ComponentActivity() {
             settingsStorage = container.settingsStorage,
             perAppConfigStorage = container.perAppConfigStorage,
             refreshRateController = container.refreshRateController,
+            game = com.kei.pulse.appwatch.WatchedGame(applicationContext),
         )
     }
     private val exportProfilesLauncher = registerForActivityResult(
@@ -68,7 +69,7 @@ class MainActivity : ComponentActivity() {
     ) {
         lifecycleScope.launch {
             val settings = container.settingsStorage.settings.first()
-            if (settings.sleepProfileEnabled) {
+            if (com.kei.pulse.model.MasterGate.sleepMonitorRuns(settings)) {
                 SleepProfileMonitorService.start(this@MainActivity)
             }
         }
@@ -136,16 +137,6 @@ class MainActivity : ComponentActivity() {
                     val perAppConfigs = viewModel.perAppConfigs.collectAsStateWithLifecycle().value
                     val perGameCount = com.kei.pulse.ui.rememberInstalledGames(perAppConfigs)
                     val perAppSwitchNotices = viewModel.perAppSwitchNotices.collectAsStateWithLifecycle().value
-
-                    // Existing per-app bindings must engage on launch even if the master toggle was never
-                    // flipped — the watcher self-stops if nothing needs it. (Per-app comes first.)
-                    LaunchedEffect(perAppConfigs.isNotEmpty()) {
-                        if (perAppConfigs.isNotEmpty() &&
-                            ForegroundAppMonitorService.hasUsageAccess(this@MainActivity)
-                        ) {
-                            ForegroundAppMonitorService.start(this@MainActivity)
-                        }
-                    }
 
                     // System / controller back navigates out of sub-screens instead of exiting.
                     BackHandler(enabled = showPerApps || showSettings || showDevice) {
@@ -228,6 +219,7 @@ class MainActivity : ComponentActivity() {
                         games = {
                         PerAppScreen(
                             configs = perAppConfigs,
+                            profilesOn = perAppEnabled,
                             learnedPackages = viewModel.autoTdpLearnedPackages.collectAsStateWithLifecycle().value,
                             profiles = state.displayProfiles,
                             batteryCapacityWh = batteryWh,
@@ -305,6 +297,12 @@ class MainActivity : ComponentActivity() {
                             overlayOpacity = settings.overlayOpacity,
                             overlayScalePercent = com.kei.pulse.model.OverlayScale.of(settings, settings.overlayPreset),
                             onOverlayScaleChange = { percent -> viewModel.setOverlayScale(settings.overlayPreset, percent) },
+                            overlayAnchor = com.kei.pulse.model.OverlayPlacement.of(settings, settings.overlayPreset).anchor,
+                            onOverlayAnchorChange = { anchor -> viewModel.setOverlayAnchor(settings.overlayPreset, anchor) },
+                            onResetOverlayPosition = { viewModel.resetOverlayPosition(settings.overlayPreset) },
+                            overlayUnlocked = com.kei.pulse.appwatch.ForegroundAppMonitorService.overlayUnlocked
+                                .collectAsStateWithLifecycle().value,
+                            onMoveOverlay = { move -> com.kei.pulse.appwatch.ForegroundAppMonitorService.moveOverlay(move) },
                             onOverlayEnabledChange = ::setOverlayEnabled,
                             onOverlayProfiledOnlyChange = viewModel::setOverlayProfiledAppsOnly,
                             onOverlayPresetChange = viewModel::setOverlayPreset,
@@ -342,7 +340,7 @@ class MainActivity : ComponentActivity() {
                             tierNotApplied = viewModel.tierNotApplied.collectAsStateWithLifecycle().value,
                             usageAccessMissing = com.kei.pulse.appwatch.WatcherActivation.usageAccessMissing(
                                 perAppEnabled = perAppEnabled,
-                                hasPerAppConfigs = perAppConfigs.isNotEmpty(),
+                                hasPerAppConfigs = perAppEnabled && perAppConfigs.isNotEmpty(),
                                 settings = settings,
                                 hasUsageAccess = usageAccessGranted.value,
                             ),
@@ -548,6 +546,11 @@ class MainActivity : ComponentActivity() {
         viewModel.refreshPanelOptions()
         usageAccessGranted.value = ForegroundAppMonitorService.hasUsageAccess(this)
         overlayPermissionGranted.value = android.provider.Settings.canDrawOverlays(this)
+        lifecycleScope.launch {
+            // The app's own release test flips the main switch this way (it can't read this screen).
+            val requested = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { takeMasterRequest() }
+            if (requested != null) onPulseMasterToggle(requested) else startWatcherIfNeeded()
+        }
         if (pendingPerAppEnable) {
             pendingPerAppEnable = false
             if (ForegroundAppMonitorService.hasUsageAccess(this)) {
@@ -598,6 +601,34 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    /** Opening PULSE starts the watcher for whatever is on (after a force-stop nothing else does). */
+    private suspend fun startWatcherIfNeeded() {
+        val perApp = container.perAppConfigStorage
+        val needed = com.kei.pulse.appwatch.WatcherActivation.startsOnOpen(
+            perAppEnabled = perApp.enabled.first(),
+            hasPerAppConfigs = perApp.activeConfigs.first().isNotEmpty(),
+            settings = container.settingsStorage.settings.first(),
+            hasUsageAccess = ForegroundAppMonitorService.hasUsageAccess(this),
+        )
+        // Android refuses a start from the background, so not if the screen was left meanwhile.
+        if (needed && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+            ForegroundAppMonitorService.start(this)
+        }
+    }
+
+    /** TEST-ONLY: `files/pulse_ab/master` holding `on` or `off`, written over adb (`run-as`), once. */
+    private fun takeMasterRequest(): Boolean? = runCatching {
+        val file = java.io.File(filesDir, "pulse_ab/master")
+        if (!file.exists()) return@runCatching null
+        val wanted = file.readText().trim()
+        file.delete()
+        when (wanted) {
+            "on" -> true
+            "off" -> false
+            else -> null
+        }
+    }.getOrNull()
 
     override fun onPause() {
         super.onPause()
@@ -681,6 +712,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
             ForegroundAppMonitorService.start(this)
+            // The sleep monitor doesn't run while PULSE is off (MasterGate): turning PULSE on starts it again.
+            if (enabled && viewModel.settings.value.sleepProfileEnabled) startSleepProfileMonitor()
             if (enabled) maybePromptBatteryExemption()
         }
     }
@@ -808,7 +841,9 @@ class MainActivity : ComponentActivity() {
     private fun setPerAppProfilesEnabled(enabled: Boolean) {
         if (!enabled) {
             viewModel.setPerAppEnabled(false) {
-                ForegroundAppMonitorService.stop(this)
+                // Not stop(): the watcher also runs the fan, the lights, AutoTDP, the overlay and Quick Access. It stops
+                // by itself when nothing else is on.
+                ForegroundAppMonitorService.start(this)
             }
             return
         }

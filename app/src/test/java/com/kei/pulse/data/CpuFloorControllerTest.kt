@@ -70,4 +70,14 @@ class CpuFloorControllerTest {
         val target = CpuFloorController.floorTargetFor(perf, percent = 90, currentCap = null)
         assertEquals(3_532_800, target)
     }
+
+    // Balanced or Power Saving picked from the tile or Quick Access released the floor's chip but left it on the cores.
+    // [minFreq] is what the node held when PULSE started, which may be the raised floor itself: the lowest real step is not.
+    @Test
+    fun `dropping a floor lowers every cluster it raised and leaves the prime alone`() {
+        val raisedAtStart = perf.copy(minFreq = 1_843_200)
+        val sent = CpuFloorController.dropStatements(listOf(raisedAtStart, prime))
+        assertTrue(sent.toString(), sent.contains("echo 998400 > ${perf.policyPath}/scaling_min_freq"))
+        assertFalse(sent.any { "policy6" in it })
+    }
 }

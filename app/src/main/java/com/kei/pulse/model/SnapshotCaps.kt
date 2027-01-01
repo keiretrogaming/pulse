@@ -9,7 +9,8 @@ package com.kei.pulse.model
  * after it cooled while PULSE said AAA / Max, and each later entry read the cap back in (it fed itself). Heat can only
  * LOWER the reading, so a CPU value below the cap PULSE itself set is a throttle, not a cap: record PULSE's value. A
  * reading ABOVE it is kept (a reboot lost the caps, or the vendor daemon stomped one up — restore what was there).
- * The GPU is never changed: kgsl's thermal limit does not move `max_pwrlevel` (read at full on the same hot chip).
+ * The GPU is changed only where the maker's own mode lowers it ([VendorModeLimits]): kgsl's thermal limit does not move
+ * `max_pwrlevel` (read at full on the same hot chip).
  * Pure + test-pinned.
  */
 object SnapshotCaps {
@@ -18,7 +19,8 @@ object SnapshotCaps {
     data class Result(val values: Map<Int, Int>, val raised: Map<Int, Pair<Int, Int>>)
 
     /**
-     * [captured] = the live per-policy readings; [cpuMax] = each CPU policy's hardware max (GPU absent); [intents] =
+     * [captured] = the live per-policy readings; [cpuMax] = each CPU policy's hardware max (the GPU's too where
+     * the maker's mode lowers it, [VendorModeLimits.hardwareMax]); [intents] =
      * the caps PULSE set, as seen from each source of truth. A CPU reading below the largest intent for it is raised to
      * that intent (never past the hardware max); a policy no intent names is left as read.
      */
@@ -40,11 +42,11 @@ object SnapshotCaps {
     /**
      * The intents at session ENTRY: the map PULSE last applied (ProfileStorage `last_values` — every ambient apply
      * writes it: tiers, Custom, Power Target, a saved profile, the AutoTDP default's stock release; nothing applied yet
-     * means the kernel's own max), plus the ambient preset tier's caps, which heal a `last_values` that already
-     * carried a throttle back from an earlier exit.
+     * means the kernel's own max for the CPU and the GPU's reading as it is), plus the ambient preset tier's caps, which
+     * heal a `last_values` that already carried a throttle back from an earlier exit.
      */
     fun captureIntents(lastApplied: Map<Int, Int>, cpuMax: Map<Int, Int>, tierCaps: Map<Int, Int>?): List<Map<Int, Int>> =
-        listOfNotNull(lastApplied.ifEmpty { cpuMax }, tierCaps)
+        listOfNotNull(lastApplied.ifEmpty { cpuMax - CpuPolicyInfo.GPU_POLICY_ID }, tierCaps)
 
     /**
      * The preset whose caps the out-of-game state holds: MAX under the global AutoTDP default (its enable released

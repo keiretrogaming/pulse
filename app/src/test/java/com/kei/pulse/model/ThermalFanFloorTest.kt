@@ -38,4 +38,24 @@ class ThermalFanFloorTest {
     @Test fun `unknown or negative statuses mean no floor`() {
         assertEquals(30, ThermalFanFloor.apply(30, status = -1))
     }
+
+    /** The Duo Lite Plus has the same heat rule as every handheld (owner, 2026-12-29), on Retroid's own fan scale. */
+    @Test fun `the Duo's curve gives full fan at once when the chip reaches 90 degrees or Android reports critical heat`() {
+        val duo = FanHardware.resolve("Moorechip", null, "Retroid Pocket Duo Lite Plus")
+        val written = mutableListOf<Int>()
+        val fan = com.kei.pulse.data.FanCurveController(writeDuty = { written += it }, readRpm = { null })
+        fan.period = duo.fixedPeriod
+        fan.curve = FanCurve.parse("30:40,63:54,82:67,100:72").shiftedBy(-18) // the owner's curve
+
+        fan.setTarget(FanCurve.THERMAL_OVERRIDE_C)
+        fan.slew(100)
+        assertEquals("chip at 90", 30_000, written.last())
+
+        fan.setTargetPercent(30)
+        fan.slew(60_000)
+        assertEquals("cool again", 9_000, written.last())
+        fan.setTargetPercent(ThermalFanFloor.apply(30, status = 4))
+        fan.slew(60_000)
+        assertEquals("Android reports critical heat", 30_000, written.last())
+    }
 }

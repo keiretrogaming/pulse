@@ -175,6 +175,8 @@ data class PerAppRestoreState(
      * (C4, 2026-11-14 audit). Old snapshots decode as false.
      */
     val refreshWasUnset: Boolean = false,
+    /** [refreshRateHz] was picked in PULSE while this game was running or being left, so leaving it lands on that rate. */
+    val refreshPicked: Boolean = false,
 ) {
     /** The refresh rate the chain logic sees: the captured rate, [RefreshRatePlan.UNSET_HZ] for "was unset". */
     val capturedRefreshOrUnset: Int? get() = refreshRateHz ?: if (refreshWasUnset) RefreshRatePlan.UNSET_HZ else null
@@ -197,7 +199,9 @@ data class PerAppRestoreState(
      * The snapshot after the user picks AutoTDP as the global mode mid-game: AutoTDP leaves the clocks open between
      * games, so leaving this one must land on [openClocks], not on the caps of the tier that was set when it started
      * (or of one picked since, [reapplyTier]). The tier label stays: it is the one AutoTDP hands back to when it is
-     * switched off.
+     * switched off. Its governor does not: the system's own ([stockGovernor]) comes back, or AAA / Max's `performance`
+     * stayed on between games. Null = not known here, keep the captured one.
      */
-    fun retargetedToOpenClocks(openClocks: Map<Int, Int>): PerAppRestoreState = copy(values = openClocks, reapplyTier = null)
+    fun retargetedToOpenClocks(openClocks: Map<Int, Int>, stockGovernor: String? = null): PerAppRestoreState =
+        copy(values = openClocks, reapplyTier = null, governor = stockGovernor ?: governor)
 }

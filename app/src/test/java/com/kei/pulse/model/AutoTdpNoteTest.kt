@@ -71,4 +71,40 @@ class AutoTdpNoteTest {
             AutoTdpNote.text(thermalProtecting = true, overPowerLimit = true, drawW = 19f, limitW = 11f, targetFps = 60),
         )
     }
+
+    @Test fun `a target the game does not hold is said plainly, with the fps it runs at`() {
+        assertEquals(
+            "40 FPS NOT HOLDING · RUNS AT 60",
+            AutoTdpNote.text(thermalProtecting = false, overPowerLimit = false, drawW = 4f, limitW = 11f, targetFps = 40, runsAtFps = 60),
+        )
+    }
+
+    @Test fun `overheating still comes first`() {
+        assertEquals(
+            "COOLING · DEVICE OVERHEATING",
+            AutoTdpNote.text(thermalProtecting = true, overPowerLimit = false, drawW = 4f, limitW = 11f, targetFps = 40, runsAtFps = 60),
+        )
+    }
+
+    @Test fun `Quick Access says what the game does and which target would hold`() {
+        // Loop Hero on the Thor: 40 ran at 60, 30 held a flat 33.3 ms (measured 2026-12-21)
+        assertEquals("This game isn't holding 40. It runs at 60. Try 30.", AutoTdpNote.holdHint(40, 60, listOf(30, 40, 60, 120)))
+    }
+
+    @Test fun `with no target that would hold it only states the fact`() {
+        assertEquals("This game isn't holding 60. It runs at 75.", AutoTdpNote.holdHint(60, 75, listOf(30, 40, 60, 120)))
+        assertEquals("This game isn't holding 30. It runs at 60.", AutoTdpNote.holdHint(30, 60, listOf(30, 60)))
+    }
+
+    @Test fun `no hint while the target holds`() {
+        assertNull(AutoTdpNote.holdHint(60, null, listOf(30, 60)))
+    }
+
+    @Test fun `a game running ABOVE its target is said before the watt limit`() {
+        // both at once: "capped at 11 W, try 40 fps" would be wrong advice to someone whose 40 is being ignored
+        assertEquals(
+            "40 FPS NOT HOLDING · RUNS AT 60",
+            AutoTdpNote.text(thermalProtecting = false, overPowerLimit = false, drawW = 11f, limitW = 11f, targetFps = 40, budgetCapping = true, runsAtFps = 60),
+        )
+    }
 }

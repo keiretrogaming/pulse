@@ -32,6 +32,13 @@ class CpuHotplugTest {
     @Test fun `the one-line root read splits into the two lists`() =
         assertEquals(listOf(6, 7), CpuHotplug.offlineCoresFromRead("0-7 0-5 "))
 
+    @Test fun `a cluster's cores are counted in either form`() {
+        assertEquals(6, CpuHotplug.coreCount("0 1 2 3 4 5"))
+        assertEquals(6, CpuHotplug.coreCount("0-5"))
+        assertEquals(5, CpuHotplug.coreCount("0-3,6"))
+        assertEquals(0, CpuHotplug.coreCount(null))
+    }
+
     @Test fun `a short or failed root read reports nothing`() {
         assertEquals(emptyList<Int>(), CpuHotplug.offlineCoresFromRead(null))
         assertEquals(emptyList<Int>(), CpuHotplug.offlineCoresFromRead("0-7"))

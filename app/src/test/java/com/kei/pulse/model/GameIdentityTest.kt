@@ -35,4 +35,16 @@ class GameIdentityTest {
         assertTrue(GameIdentity.COMMAND.length < 200)
         assertTrue(GameIdentity.COMMAND.contains("tr '\\n' ' '")) // one line: the helper returns only the first
     }
+
+    @Test fun `idle cores go off only by the user's setting, and on the AYANEO not before a PC game runs`() {
+        fun mayPark(setting: Boolean, soc: String, pkg: String, gameId: String?) =
+            GameIdentity.mayPark(setting, DeviceProfiles.forDevice(soc) { "Odin3 Portal" }.parksOnlyWithPcGame, pkg, gameId)
+
+        val droidDeck = "com.droiddeck.launcher"
+        assertEquals(false, mayPark(true, "SM8750P", droidDeck, null))
+        assertEquals(true, mayPark(true, "SM8750P", droidDeck, "steam:1799840"))
+        assertEquals("an Android game asks nobody", true, mayPark(true, "SM8750P", "com.example.game", null))
+        assertEquals(false, mayPark(false, "SM8750P", droidDeck, "steam:1799840"))
+        for (other in listOf("CQ8725S", "QCS8550", "CQ7790S", "unknown")) assertEquals(other, true, mayPark(true, other, droidDeck, null))
+    }
 }

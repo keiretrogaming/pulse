@@ -5,13 +5,13 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-class RootCommandRunner(
+open class RootCommandRunner(
     private val context: Context,
     private val rootExec: RootExec = RootExec(),
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
 
-    val isAvailable: Boolean
+    open val isAvailable: Boolean
         get() = rootExec.rootAvailable
 
     /**
@@ -19,7 +19,7 @@ class RootCommandRunner(
      * runCatching), so an apply during a root outage counted as applied. A throw writing the script file is
      * a failure too.
      */
-    suspend fun executeScript(script: String): Result<String?> = withContext(dispatcher) {
+    open suspend fun executeScript(script: String): Result<String?> = withContext(dispatcher) {
         runCatching {
             RootSupport.runGeneratedScriptResult(
                 context = context,

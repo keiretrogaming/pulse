@@ -195,4 +195,59 @@ class FloorPlanTest {
         assertNull(FloorPlan.gpuFloorKhz(gpu, 0))
         assertNull(FloorPlan.gpuFloorKhz(gpu.copy(supportedFrequencies = emptyList()), 50))
     }
+
+    // --- what leaving a game must give back (independent review, 2026-12-21) ---
+
+    @Test fun `a game that only raised a CPU floor still gives it back`() {
+        assertTrue(FloorPlan.releaseOwed(emptyMap(), FloorPlan.GpuPin.None, cpuFloorRaised = true))
+        assertTrue(FloorPlan.releaseOwed(mapOf(0 to 1), FloorPlan.GpuPin.None, false))
+        assertFalse(FloorPlan.releaseOwed(emptyMap(), FloorPlan.GpuPin.None, false))
+    }
+
+    @Test fun `a tier drops only a CPU floor PULSE holds, never the vendor's own`() {
+        assertTrue(FloorPlan.tierDropsCpuFloor(FloorPlan.ambientHeld(false, 0, 40, autoTdpDefaultEnabled = false)))
+        assertFalse("remembered, not held", FloorPlan.tierDropsCpuFloor(FloorPlan.ambientHeld(false, 0, 40, autoTdpDefaultEnabled = true)))
+        assertFalse(FloorPlan.tierDropsCpuFloor(FloorPlan.Held.NONE))
+    }
+
+    // --- the vendor's launch boost landing inside PULSE's own write (Thor, 2026-12-21) ---
+    // PULSE keeps min_pwrlevel read-only. The Thor's boost wrote 0 (top speed) in the instant PULSE had it open, and the
+    // lock then kept it: the GPU could not slow down until PULSE's next apply, or a reboot with PULSE off.
+
+    private fun node(vararg boosts: Int?): Pair<() -> Int?, (Int) -> Unit> {
+        val pending = ArrayDeque(boosts.toList()) // what the vendor leaves behind after each of our writes (null = nothing)
+        var value: Int? = pending.removeFirst()
+        return Pair({ value }, { level -> value = pending.removeFirstOrNull() ?: level })
+    }
+
+    private val slowest = gpu.supportedFrequencies.lastIndex
+
+    @Test fun `the level an apply must leave is the slowest one, or the pin`() {
+        assertEquals(slowest, FloorPlan.expectedMinLevel(FloorPlan.GpuPin.None, gpu, capLevel = 0))
+        assertEquals(5, FloorPlan.expectedMinLevel(FloorPlan.GpuPin.Floor(5), gpu, capLevel = 0))
+        assertEquals(3, FloorPlan.expectedMinLevel(FloorPlan.GpuPin.LockToCap, gpu, capLevel = 3))
+    }
+
+    @Test fun `a boost caught in the write is written over`() {
+        val (read, write) = node(0)
+        assertEquals(slowest, FloorPlan.settleMinLevel(slowest, read, write))
+    }
+
+    @Test fun `even when it lands twice`() {
+        val (read, write) = node(0, 0)
+        assertEquals(slowest, FloorPlan.settleMinLevel(slowest, read, write))
+    }
+
+    @Test fun `a right or unreadable node is not written`() {
+        var writes = 0
+        assertEquals(slowest, FloorPlan.settleMinLevel(slowest, { slowest }, { writes++ }))
+        assertNull(FloorPlan.settleMinLevel(slowest, { null }, { writes++ }))
+        assertEquals(0, writes)
+    }
+
+    @Test fun `a kernel that keeps its own value is not fought`() {
+        var writes = 0
+        assertEquals(2, FloorPlan.settleMinLevel(slowest, { 2 }, { writes++ }))
+        assertTrue("$writes writes", writes in 1..3)
+    }
 }

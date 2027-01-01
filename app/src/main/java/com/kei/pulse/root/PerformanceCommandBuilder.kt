@@ -18,6 +18,8 @@ class PerformanceCommandBuilder {
      *   [FloorPlan.GpuPin.None] emits the historical script byte-for-byte (AutoTDP relies on that: it wants
      *   the GPU free to idle all the way down). Anything else re-pins `min_pwrlevel` in the SAME script, so
      *   there is no window in which the floor is gone and no caller that can forget the second write.
+     * @param lockCpuMax leave each CPU `scaling_max` read-only. A reset leaves it writable, except AAA / Max where the
+     *   maker's own mode would lower it ([com.kei.pulse.model.VendorModeLimits.locksCpu]).
      */
     fun buildApplyScript(
         policies: List<CpuPolicyInfo>,
@@ -25,8 +27,9 @@ class PerformanceCommandBuilder {
         isReset: Boolean,
         lowerMinPolicyIds: Set<Int> = emptySet(),
         gpuPin: FloorPlan.GpuPin = FloorPlan.GpuPin.None,
+        lockCpuMax: Boolean = !isReset,
     ): String {
-        val lines = buildApplyStatements(policies, selectedValues, isReset, lowerMinPolicyIds, gpuPin)
+        val lines = buildApplyStatements(policies, selectedValues, isReset, lowerMinPolicyIds, gpuPin, lockCpuMax = lockCpuMax)
         return buildString {
             appendLine("#!/system/bin/sh")
             lines.forEach(::appendLine)
@@ -50,6 +53,7 @@ class PerformanceCommandBuilder {
         lowerMinPolicyIds: Set<Int> = emptySet(),
         gpuPin: FloorPlan.GpuPin = FloorPlan.GpuPin.None,
         skipMaxPolicyIds: Set<Int> = emptySet(),
+        lockCpuMax: Boolean = !isReset,
     ): List<String> {
         val lines = mutableListOf<String>()
         val targetMode = if (isReset) "644" else "444"
@@ -67,7 +71,7 @@ class PerformanceCommandBuilder {
                     val floor = policy.supportedFrequencies.minOrNull() ?: policy.minFreq
                     if (floor > 0) write(lines, "${policy.policyPath}/scaling_min_freq", floor.toLong(), targetMode)
                 }
-                if (policy.id !in skipMaxPolicyIds) write(lines, policy.scalingMaxPath, value.toLong(), targetMode)
+                if (policy.id !in skipMaxPolicyIds) write(lines, policy.scalingMaxPath, value.toLong(), if (lockCpuMax) "444" else "644")
             }
         }
         return lines

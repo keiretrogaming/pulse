@@ -59,4 +59,40 @@ class FanHardwareTest {
             assertEquals(m, FanHardware.AYN.normalizeMode(m))
         }
     }
+
+    // ---- Retroid Pocket Duo Lite Plus (2026-12-26). Retroid's own fan page there reads "30 % (9000)": its full speed is
+    // 30000. The node has no `period` file, and ONE write of 40000 or more locks the fan's driver until a restart.
+
+    private val duo = FanHardware.resolve("Moorechip", null, "Retroid Pocket Duo Lite Plus")
+
+    @Test
+    fun `the Duo's full speed is Retroid's 30000, everything else as on the other Retroids`() {
+        assertEquals(30_000, duo.fixedPeriod)
+        assertNull("there is no period file to ask", duo.periodPath)
+        assertEquals(FanHardware.AYN.dutyPath, duo.dutyPath)
+        assertEquals(FanHardware.AYN.statePath, duo.statePath)
+        assertEquals(FanHardware.AYN.modeKey, duo.modeKey)
+        assertEquals(FanHardware.AYN.modes, duo.modes)
+    }
+
+    @Test
+    fun `no fan speed PULSE can ask for reaches the point where the Duo's fan locks up`() {
+        val written = mutableListOf<Int>()
+        val fan = com.kei.pulse.data.FanCurveController(writeDuty = { written += it }, readRpm = { null })
+        fan.period = duo.fixedPeriod
+        for (percent in -5..130) { fan.setTargetPercent(percent); repeat(20) { fan.slew(1_000) } }
+        fan.setTarget(FanCurve.THERMAL_OVERRIDE_C) // too hot: full speed at once
+        fan.slew(100)
+        fan.reassertCurrentDuty()
+        assertEquals("full speed is Retroid's", 30_000, written.last())
+        assertTrue("highest ${written.max()}", written.max() <= 30_000)
+    }
+
+    @Test
+    fun `only the Duo gets the Duo's scale`() {
+        for (model in listOf("Odin3", "Odin3 Portal", "AYN Thor", "Retroid Pocket Nova", "Retroid Pocket 6", "Retroid Pocket Duo", "", null)) {
+            assertEquals("$model", FanHardware.AYN, FanHardware.resolve("AYN", null, model))
+        }
+        assertEquals(FanHardware.ayaneo("hwmon0"), FanHardware.resolve("AYANEO", listOf("hwmon0"), "Pocket FIT Elite"))
+    }
 }

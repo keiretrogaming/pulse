@@ -87,8 +87,40 @@ object ShotScreens {
     /** The widest panel the overlay ever draws. */
     val maxPanelWidth: Dp get() = QuickAccessOverlay.PANEL_MAX_DP.dp
 
+    /** The Device page ("Under the Hood") with [fixed] as this device's own values. */
     @Composable
-    fun Tune(settings: AppSettings, autoTdp: Boolean, tier: PowerTier = PowerTier.BALANCED) {
+    fun DeviceInfo(settings: AppSettings, fixed: com.kei.pulse.model.DeviceSpecs.Fixed) = PulseTheme(settings = settings) {
+        AdaptiveUiScale {
+            Surface {
+                com.kei.pulse.ui.v2.PulsePages(
+                    selected = NavDest.DEVICE, onNavigate = {}, linked = true, tune = {}, games = {}, settings = {},
+                    device = {
+                        com.kei.pulse.ui.v2.DevicePage(
+                            androidx.compose.runtime.remember { com.kei.pulse.ui.v2.DevicePageState() },
+                            readFixed = { fixed },
+                            readLive = { com.kei.pulse.model.DeviceSpecs.Live() },
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    @Composable
+    fun Tune(
+        settings: AppSettings,
+        autoTdp: Boolean,
+        tier: PowerTier = PowerTier.BALANCED,
+        onRefreshLiveValues: () -> Unit = {},
+        onPulseEnabledChange: (Boolean) -> Unit = {},
+        statusMessage: String? = null,
+        aggressivePark: Boolean = true,
+        onAggressivePark: (Boolean) -> Unit = {},
+        /** A tile was tapped: null = AutoTDP. */
+        onMode: (PowerTier?) -> Unit = {},
+        /** Any control under the mode buttons was changed. */
+        onOther: () -> Unit = {},
+    ) {
         var i = 0
         PulseTheme(settings = settings) {
             AdaptiveUiScale {
@@ -108,26 +140,29 @@ object ShotScreens {
                     settings = {},
                     tune = {
                 MainTunerScreen(
-                    state = ShotFixtures.state,
+                    state = ShotFixtures.state.copy(statusMessage = statusMessage),
                     sleepProfileId = null,
                     onApplyProfile = {}, onApplyCurrent = {}, onCreateProfile = { _, _ -> },
                     onUpdateProfile = { _, _, _ -> }, onDeleteProfile = {}, onMoveProfile = { _, _ -> },
-                    onOpenSettings = {}, onRefreshLiveValues = {}, onStatusMessageShown = {}, onErrorMessageShown = {},
+                    onOpenSettings = {}, onRefreshLiveValues = onRefreshLiveValues, onStatusMessageShown = {}, onErrorMessageShown = {},
+                    pulseEnabled = settings.pulseEnabled, onPulseEnabledChange = onPulseEnabledChange,
                     activeTier = tier,
                     fanMode = 6, fanCurveEditor = fanEditor(settings), nativeDisplay = null, resolutionScale = 100,
-                    onSelectTier = {}, onSelectFanMode = {}, onSelectResolution = {}, onRefreshSystemControls = {},
+                    onSelectTier = onMode, onLeaveAutoTdpForTier = onMode,
+                    onSelectFanMode = {}, onSelectResolution = {}, onRefreshSystemControls = {},
                     onSetPolicyValue = { _, _ -> }, governor = "walt", refreshRate = 120, gpuFloorPercent = 0,
-                    onSelectGovernor = {}, onSelectRefreshRate = {}, refreshRateOptions = listOf(60, 120),
+                    onSelectGovernor = { onOther() }, onSelectRefreshRate = { onOther() }, refreshRateOptions = listOf(60, 120),
                     onSelectGpuFloor = {}, cpuFloorPercent = 0, onSelectCpuFloor = {},
                     readTelemetry = read,
                     live = live,
                     estimatedPeakW = 16f,
                     powerTargetEnabled = false, powerTargetPercent = 70, powerTargetCpuOnly = false, gpuLocked = false,
-                    onPowerTargetEnabledChange = {}, onPowerTargetPercentChange = {}, onPowerTargetCpuOnlyChange = {},
+                    onPowerTargetEnabledChange = { onOther() }, onPowerTargetPercentChange = { onOther() },
+                    onPowerTargetCpuOnlyChange = { onOther() },
                     onToggleGpuLock = {}, primeCoreBoostLimited = false, onTogglePrimeCoreBoostLimit = {},
-                    autoTdpEnabled = autoTdp, onAutoTdpEnabledChange = {}, autoTdpFpsTarget = 60,
+                    autoTdpEnabled = autoTdp, onAutoTdpEnabledChange = { onMode(null) }, autoTdpFpsTarget = 60,
                     autoTdpFpsOptions = listOf(30, 40, 60, 120), autoTdpShowWattCaps = true,
-                    onAutoTdpFpsTargetChange = {}, autoTdpAggressivePark = true, onAutoTdpAggressiveParkChange = {},
+                    onAutoTdpFpsTargetChange = {}, autoTdpAggressivePark = aggressivePark, onAutoTdpAggressiveParkChange = onAggressivePark,
                     autoTdpBias = AutoTdpBias.EFFICIENT, onAutoTdpBiasChange = {},
                     appSettings = settings.copy(rgbMode = RgbMode.HEAT),
                     deviceLine = "Odin 3 · Dragonwing Q8",
@@ -194,13 +229,15 @@ object ShotScreens {
 
     /** The expanded Quick Access bar docked right, [panelWidth] wide, over a dusk backdrop. */
     @Composable
-    fun QuickAccessBar(settings: AppSettings, panelWidth: Dp, nav: SharedFlow<QuickAccessNavIntent>) {
+    fun QuickAccessBar(settings: AppSettings, panelWidth: Dp, nav: SharedFlow<QuickAccessNavIntent>, autoTdp: com.kei.pulse.overlay.AutoTdpReadout? = null) {
         val stats = OverlayStats(
             telemetry = ShotFixtures.snap,
             fps = FpsReader.FpsSample(fps = 60f, frameTimeMs = 16.7f, onePercentLowFps = 57f, avgFps = 59.8f, recentFps = listOf(60f, 59f, 60f)),
             powerDrawW = 11.9f,
             brightnessPercent = 64,
             volumePercent = 40,
+            liveFanMode = if (settings.managedFanMode == null) com.kei.pulse.data.FanController.SMART else null,
+            autoTdp = autoTdp,
         )
         PulseTheme(settings = settings) {
             Box(
@@ -330,7 +367,7 @@ object ShotScreens {
     private val osdTrend = List(40) { i -> if (i == 14) 52f else if (i == 33) 49f else 59f + (i % 3) * 0.6f }
 
     /** In-game overlay readings: a calm 60 fps scene, or a hot one over its watt limit. */
-    fun osdStats(fps: Float, hot: Boolean) = OverlayStats(
+    fun osdStats(fps: Float, hot: Boolean, targetFps: Int = 60, runsAt: Int? = null) = OverlayStats(
         telemetry = ShotFixtures.snap.copy(
             gpuLoadPercent = if (hot) 96 else 75,
             gpuMhz = if (hot) 1050 else 734,
@@ -348,14 +385,15 @@ object ShotScreens {
         powerDrawW = if (hot) 13.2f else 11.9f,
         minutesLeft = if (hot) 108 else 122,
         autoTdp = AutoTdpReadout(
-            cpuClusters = listOf(ClusterReadout(100, 4320), ClusterReadout(55, 1940)),
+            cpuClusters = listOf(ClusterReadout(55, 1940)),
             gpuCapPercent = 100,
             gpuMhz = 734,
-            targetFps = 60,
+            targetFps = targetFps,
+            runsAtFps = runsAt,
             primeParked = false,
             learningPercent = 100,
             learned = true,
-            note = if (hot) "13 W · OVER 11 W · TRY 40 FPS" else null,
+            note = if (hot) "13 W · OVER 11 W · TRY 40 FPS" else runsAt?.let { "$targetFps FPS NOT HOLDING · RUNS AT $it" },
             biasLabel = "Efficient",
         ),
     )

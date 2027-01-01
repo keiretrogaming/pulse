@@ -11,7 +11,8 @@ package com.kei.pulse.model
  *  - the Custom fan stays in vendor manual passthrough (`fan_mode=6`) with nothing driving the duty — the
  *    vendor's thermal curve is OFF, only the kernel's last-resort throttling is left (THE safety case);
  *  - prime cores AutoTDP parked stay offline (controller/input threads can strand — the "controls died" class);
- *  - PULSE's per-app fps caps stay applied to other apps' sessions.
+ *  - PULSE's per-app fps caps stay applied to other apps' sessions;
+ *  - on AYANEO, PULSE's walt stays where the device's own mode runs schedutil.
  *
  * A detached ROOT watchdog (independent of PULSE's process and of the PServer lock) watches PULSE's
  * heartbeat and runs the restore script below when PULSE is gone or frozen. This file is the pure half:
@@ -30,8 +31,11 @@ object Deadman {
         val parkedCores: List<Int>,
         /** Packages PULSE has an fps cap applied to (`CapLedger`). */
         val cappedPackages: Set<String>,
+        /** The governor to put back where PULSE's walt is still set (AYANEO only; null = nothing to undo). */
+        val vendorGovernor: String? = null,
     ) {
-        val any: Boolean get() = customFanRunning || parkedCores.isNotEmpty() || cappedPackages.isNotEmpty()
+        val any: Boolean
+            get() = customFanRunning || parkedCores.isNotEmpty() || cappedPackages.isNotEmpty() || vendorGovernor != null
     }
 
     /** Seconds between watchdog checks. */
@@ -114,6 +118,14 @@ object Deadman {
             add("chmod 666 $node 2>/dev/null; echo 1 > $node")
         }
         held.cappedPackages.sorted().forEach { pkg -> addAll(clearCapCommands(pkg)) }
+        // After the cores: a cluster that is offline has no governor file. Only where walt is still set, so a mode picked on
+        // AYANEO's own button after PULSE died is never stomped.
+        held.vendorGovernor?.let { governor ->
+            add(
+                "for g in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do " +
+                    "[ \"\$(cat \$g)\" = \"${GovernorHold.WALT}\" ] && { chmod 666 \$g; echo $governor > \$g; chmod 644 \$g; }; done",
+            )
+        }
     }
 
     /** The restore script file (run with `sh`). */
@@ -158,14 +170,21 @@ object Deadman {
      */
     fun launchScript(dir: String): String = """
         P=${'$'}(cat $PID_FILE 2>/dev/null)
-        [ -n "${'$'}P" ] && kill ${'$'}P 2>/dev/null
+        [ -n "${'$'}P" ] && $IS_WATCHDOG && kill ${'$'}P 2>/dev/null
         setsid sh "$dir/deadman_watchdog.sh" </dev/null >/dev/null 2>&1 &
         echo ${'$'}! > $PID_FILE
         echo STARTED
     """.trimIndent()
 
+    /**
+     * True when the pid file's process `$P` is PULSE's watchdog. The pid file outlives the watchdog (a clean stop
+     * leaves it, and so does a reboot), and Android reuses pids: 2.0.5 sent a ROOT `kill` to whatever process had the
+     * number now, and counted any live process as the watchdog (found in the 2026-12-21 reviews).
+     */
+    private const val IS_WATCHDOG = "grep -q deadman_watchdog /proc/\$P/cmdline 2>/dev/null"
+
     /** One short root check: prints OK while the watchdog process is alive. */
-    const val ALIVE_CMD = "kill -0 \$(cat $PID_FILE 2>/dev/null) 2>/dev/null && echo OK"
+    const val ALIVE_CMD = "P=\$(cat $PID_FILE 2>/dev/null); [ -n \"\$P\" ] && $IS_WATCHDOG && echo OK"
 
     /** Read and clear the "I fired" note (collapsed to one line — PServer returns the first line only). */
     const val CONSUME_FIRED_CMD = "cat $FIRED_FILE 2>/dev/null | tr '\\n' ' '; rm -f $FIRED_FILE"

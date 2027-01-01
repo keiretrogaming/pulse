@@ -64,7 +64,7 @@ class SleepProfileMonitorService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         serviceScope.launch {
             val settings = container.settingsStorage.settings.first()
-            if (!settings.sleepProfileEnabled) {
+            if (!com.kei.pulse.model.MasterGate.sleepMonitorRuns(settings)) {
                 stopSelf()
             }
         }
@@ -102,8 +102,9 @@ class SleepProfileMonitorService : Service() {
             transitionMutex.withLock {
                 val settings = container.settingsStorage.settings.first()
                 val profileId = settings.sleepProfileId
-                if (!settings.sleepProfileEnabled || profileId == null) return@withLock
-                runCatching { container.repository.applySleepProfile(profileId) }.fold(
+                // Master off means hands off: the monitor can still be running from before the switch went off.
+                if (!com.kei.pulse.model.MasterGate.sleepApplies(settings) || profileId == null) return@withLock
+                runCatching { container.repository.applySleepProfile(profileId).getOrThrow() }.fold(
                     onSuccess = { PulseLog.i(TAG, "sleep apply profile=$profileId ok=true") },
                     onFailure = { PulseLog.e(TAG, "sleep apply profile=$profileId FAILED", it) },
                 )
@@ -115,7 +116,7 @@ class SleepProfileMonitorService : Service() {
         serviceScope.launch {
             transitionMutex.withLock {
                 val settings = container.settingsStorage.settings.first()
-                if (!settings.sleepProfileEnabled) return@withLock
+                if (!com.kei.pulse.model.MasterGate.wakeRestores(settings)) return@withLock
                 // Waking puts the pre-sleep caps back, which widens the GPU floor like any apply. Re-pin the
                 // user's ambient floors — unless a game session is live (it owns the clocks; its own exit
                 // restore does the re-pin).
@@ -124,8 +125,8 @@ class SleepProfileMonitorService : Service() {
                 } else {
                     container.repository.ambientFloors()
                 }
-                runCatching { container.repository.restorePreSleepState(floors) }.fold(
-                    onSuccess = { PulseLog.i(TAG, "wake restore ok=true") },
+                runCatching { container.repository.restorePreSleepState(floors).getOrThrow() }.fold(
+                    onSuccess = { if (it != null) PulseLog.i(TAG, "wake restore ok=true") },
                     onFailure = { PulseLog.e(TAG, "wake restore FAILED — device may hold the sleep profile", it) },
                 )
             }

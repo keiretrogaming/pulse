@@ -1,6 +1,7 @@
 package com.kei.pulse.overlay
 
 import com.kei.pulse.model.PerAppConfig
+import com.kei.pulse.model.StockBinding
 
 /**
  * The mode name the overlay banner shows over a game. Pure + tested.
@@ -29,7 +30,7 @@ object ProfileLabel {
     ): String = when {
         autoTdpRunning -> AUTO_TDP
         binding == null -> globalTierLabel
-        PerAppConfig.isAutoOff(binding) -> STOCK
+        StockBinding.isStock(binding) -> STOCK
         else -> PerAppConfig.tierFromBinding(binding)?.label ?: savedProfileName(binding) ?: globalTierLabel
     }
 }

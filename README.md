@@ -24,7 +24,7 @@ I kept wanting two things from my handheld that felt mutually exclusive: **good,
 
 So I built **PULSE**.
 
-It is a per-cluster CPU/GPU tuner, a closed-loop **AutoTDP** controller that holds a target frame rate at the minimum power it can get away with, a closed-loop **Custom fan** controller, an in-game **overlay** and **Quick Access bar**, a **Device page** that reads your own unit's health and specs, and joystick **RGB** control — and it does all of it **without Magisk and without user-granted root**. It drives the device's own built-in `PServer` service to write the protected sysfs nodes, the same no-root technique pioneered by ClusterTune (see [Attribution](#license-and-attribution)).
+It is a per-cluster CPU/GPU tuner, a closed-loop **AutoTDP** controller that holds a target frame rate and trims the clocks it doesn't need for it, a closed-loop **Custom fan** controller, an in-game **overlay** and **Quick Access bar**, a **Device page** that reads your own unit's health and specs, and joystick **RGB** control — and it does all of it **without Magisk and without user-granted root**. It drives the device's own built-in `PServer` service to write the protected sysfs nodes, the same no-root technique pioneered by ClusterTune (see [Attribution](#license-and-attribution)).
 
 If your device ships that service, PULSE just works. If it does not, PULSE tells you it is incompatible and never asks you to root anything.
 
@@ -35,9 +35,10 @@ If your device ships that service, PULSE just works. If it does not, PULSE tells
 | **AYN Odin 3** / **Odin 3 Portal** | Qualcomm Dragonwing Q8 | `CQ8725S` | Adreno 830 | 15 |
 | **AYN Thor** (Base / Pro / Max) | Snapdragon 8 Gen 2 | `QCS8550` | Adreno 740 | 13 |
 | **Retroid Pocket Nova** / **Pocket 6** | Snapdragon 8 Gen 2 | `QCS8550` | Adreno 740 | 13 |
+| **Retroid Pocket Duo Lite Plus** | Qualcomm Dragonwing | `CQ7790S` | Adreno 722 | 16 |
 | **AYANEO Pocket FIT Elite** *(experimental)* | Snapdragon 8 Elite | `SM8750P` | Adreno 830 | 16 |
 
-> PULSE reads each device's clusters, per-core frequency ranges, and GPU power levels live from sysfs at runtime, so it adapts to whatever the hardware exposes. Other AYN and Retroid handhelds with a `PServerBinder` service may work, but the ones above are what it is tuned and tested on. The Pocket 6 was tested on earlier builds of 2.0; the AYANEO uses AYANEO's own helper instead of PServer and is still experimental.
+> PULSE reads each device's clusters, per-core frequency ranges, and GPU power levels live from sysfs at runtime, so it adapts to whatever the hardware exposes. Other AYN and Retroid handhelds with a `PServerBinder` service may work, but the ones above are what it is tuned and tested on. The Pocket 6 was tested on earlier versions of PULSE; the AYANEO uses AYANEO's own helper instead of PServer and is still experimental.
 
 > [!WARNING]
 > **PULSE changes CPU and GPU frequency limits.** That affects stability, thermals, battery life, and performance, and is **not guaranteed safe for your hardware.** Use it only if you understand what frequency limits do and accept the risk. The device's own kernel thermal limiter always stays in charge underneath PULSE, but you are still the one turning the dials.
@@ -48,7 +49,7 @@ If your device ships that service, PULSE just works. If it does not, PULSE tells
 
 ### AutoTDP — the brain
 
-This is the headline. **AutoTDP is a closed-loop controller that auto-tunes your CPU and GPU clocks, in real time, to hold a target FPS at the lowest power possible.** Point it at a game, give it a target (e.g. 60), and it does the rest — trimming clocks while frames are smooth, giving them back the instant a scene gets heavy, and learning each game's floor as it goes.
+This is the headline. **AutoTDP is a closed-loop controller that auto-tunes your CPU and GPU clocks, in real time, to hold a target FPS without running them higher than the game needs.** Point it at a game, give it a target (e.g. 60), and it does the rest — trimming clocks while frames are smooth, giving them back within a few seconds when a scene gets heavy, and learning each game's floor as it goes.
 
 It judges itself by **late frames**, not just the average, and remembers what each game needs (PC games inside DroidDeck are remembered one by one). On the Odin 3 family it limits average power rather than short bursts, and lowers that limit when the device gets critically hot. Frame targets are the ones your screen can really hold: 30, 40, 60 and 120 on a 120 Hz screen.
 
@@ -60,19 +61,23 @@ It has an efficiency-to-smoothness bias with three modes, set globally or per ga
 | **Balanced** | A sensible middle | ~12.5 W |
 | **Smooth** | Best frames, holds clocks higher | ~14 W |
 
-The watt number is a **limit for sustained power, not a target.** AutoTDP uses the least power it can to hold your frame rate, so a light game sits far below it. In a scene that can't hold the target under the limit, smooth frames come first and the overlay tells you the draw is over.
+The watt number is a **limit for sustained power, not a target.** AutoTDP trims what your frame rate doesn't need, so a light game sits far below it. In a scene that can't hold the target under the limit, smooth frames come first and the overlay tells you the draw is over.
 
 #### Does it work? The test
 
-One Odin 3, one play session, AutoTDP and stock taking turns every 90 seconds in the heaviest area of Queen's Domain:
+One Odin 3, one play session on 24 Nov 2026, AutoTDP and stock taking turns every 90 seconds in the heaviest area of Queen's Domain:
 
 <div align="center"><img src="docs/screenshots/result-power.jpg" alt="AutoTDP against stock, taking turns: 11.97 W against 17.93 W at the same 60 fps" width="760"></div>
 
-Same 60 fps, **33 % less power**, and a 7 °C lower peak. Late frames were too close to call. The heavier the game, the more there is to save; in a light game the difference is inside the test's noise:
+Same 60 fps, **33 % less power**, and a 7 °C lower peak. Late frames were too close to call. That's one session on one handheld, so don't expect it in every game. In a light game the difference is inside the test's noise:
 
 <div align="center"><img src="docs/screenshots/result-games.jpg" alt="Power by game: Coffee Talk Tokyo 3.46 W stock, 3.28 W AutoTDP; Queen's Domain 17.93 W stock, 11.97 W AutoTDP" width="760"></div>
 
-<sub>Odin 3, Efficient, both sides capped at 60 fps, power is the whole device with the fan included. Queen's Domain: 24 Nov 2026, 55 % render scale, 5 pairs of 90-second turns, PULSE ran the fan on both sides (45 % with AutoTDP, 100 % for most of stock). Coffee Talk Tokyo: 28 Nov 2026, 4 pairs of 75-second turns, AYN's Smart fan on both sides. One device, two games: yours will vary.</sub>
+<sub>Odin 3, Efficient, both sides capped at 60 fps, power is the whole device with the fan included. Queen's Domain: 24 Nov 2026, 55 % render scale, 5 pairs of 90-second turns, PULSE ran the fan on both sides (45 % with AutoTDP, 100 % for most of stock). Coffee Talk Tokyo: 28 Nov 2026, 4 pairs of 75-second turns, AYN's Smart fan on both sides. One device: yours will vary.</sub>
+
+**Newer tests were closer.** On 26 Dec 2026 I compared them again, Efficient against stock at the same 60 fps cap, two turns of about 70 seconds on each side. In Queen's Domain on the Odin 3 Portal, and in Wreckfest on the Thor and Pocket Nova, both drew the same power within 0.2 W, with about the same late frames. On the Odin 3, Queen's Domain ran much smoother with AutoTDP (59.5 fps with 28 late frames a minute, against 55 fps with 285), but it used **1.5 W more**. PULSE was open and running the fan during the stock turns too, so its own draw, about 0.2 W on the Odin 3, is in both numbers. What you save depends on the game and on how your handheld runs on stock.
+
+It isn't always free. In Megabonk (a PC game in DroidDeck, same Odin 3, Efficient, 28 Nov 2026, 4 pairs of 75-second turns) AutoTDP drew **6.2 W against 8.4 W**, but it held the target in 84.5 % of readings against 95 % on stock. The frame difference swung too much between turns to be sure of; if a game feels less smooth to you, try Balanced or Smooth.
 
 <details>
 <summary><b>Guide: getting the most out of AutoTDP</b></summary>
@@ -84,7 +89,7 @@ Same 60 fps, **33 % less power**, and a 7 °C lower peak. Late frames were too c
 - **Turn it on, pick an FPS target, play.** With no per-app setup, AutoTDP becomes the default for any foreground game.
 - **Pick a mode for the moment:** *Efficient* for long battery sessions and emulators, *Smooth* for a demanding title where you want every frame, *Balanced* when you are not sure.
 - **Per-game profiles win.** Set a different mode (or target) for a specific game and PULSE remembers it.
-- **Honest expectations:** a genuinely heavy AAA title on a small handheld is bound by physics — if one CPU core is pegged and cannot clock higher, no tuner can conjure 60 fps out of it. What AutoTDP does is hold the best achievable frame rate cool and efficient instead of hot, loud, and thrashing. It knows when a target is unreachable and stops burning power chasing it.
+- **Honest expectations:** a genuinely heavy AAA title on a small handheld is bound by physics — if one CPU core is pegged and cannot clock higher, no tuner can conjure 60 fps out of it. AutoTDP then gets as close as it can. If you'd rather have it cooler and quieter, pick a lower target the game can hold.
 - **Fan:** AutoTDP uses the fan mode you pick: Silent, Smart, Sport or Custom.
 
 </details>
@@ -93,10 +98,10 @@ Same 60 fps, **33 % less power**, and a 7 °C lower peak. Late frames were too c
 
 PULSE drives the fan controller directly, two ways via a single **Hold a temperature** switch:
 
-- **Hold a temperature** — a PI controller holds the SoC at a temperature you pick, using the minimum fan speed needed. Quiet when it can be, full when it must be.
+- **Hold a temperature** — a PI controller aims for a chip temperature you pick and uses only as much fan as that takes. Quiet when it can be, full when it must be.
 - **Manual curve** — an EVGA-style temperature-to-fan-% spline with draggable points, a Curve offset slider (quieter to cooler), and an Auto-calibrate sweep that learns your fan's real range.
 
-It runs everywhere — on the Android UI, in games, and during AutoTDP — so your handheld never reverts to a loud stock fan profile the moment you tab out of a game.
+It works on the Android UI, in games and during AutoTDP. While the chip is cool or the screen is off, the maker's own fan control takes over.
 
 <details>
 <summary><b>Guide: tuning the fan</b></summary>
@@ -105,7 +110,7 @@ It runs everywhere — on the Android UI, in games, and during AutoTDP — so yo
 
 <div align="center"><img src="docs/screenshots/fan.png" alt="Custom fan panel" width="640"></div>
 
-- **Most people want Hold a temperature.** Set a target (e.g. 78-80 C) and forget it — the PI controller keeps the chip there with as little fan as possible.
+- **Most people want Hold a temperature.** Set a target (e.g. 78-80 C) and forget it — the PI controller works toward it with as little fan as it can. In a very heavy game the chip can still get hotter, even at full fan.
 - **Keep the fan target at or above your AutoTDP mode's comfort point.** When AutoTDP is cooling with clocks, a slightly higher fan target lets the fan idle — quietest combo.
 - **Prefer a manual curve?** Turn Hold a temperature off, drag the points, and use Curve offset to move the whole curve without redrawing it. Run **Auto-calibrate** once so the curve maps to your fan's actual duty range.
 - **Physics, again:** under a heavy load these chips can run 88-94 C even at 100% fan. No curve makes a genuinely hot chip silent — but a good one keeps it quiet every other moment.
@@ -126,7 +131,7 @@ When you want to drive it yourself:
 
 ### In-game overlay
 
-Live **FPS** (average, low and trend), CPU/GPU clocks, load and temperatures, RAM, power draw and time left on battery, floating over any game. Three layouts (Compact, Detailed, Full), each with its own size, and per-game control: always show, always hide, or only over games with a profile.
+Live **FPS** (average, low and trend), CPU/GPU clocks, load and temperatures, RAM, power draw and time left on battery, floating over any game. Three layouts (Compact, Detailed, Full), each with its own size. Place it in one of six spots, or use **Move overlay** to drag it anywhere or nudge it with the D-pad; Compact keeps its own place, apart from Detailed and Full. Per-game control: always show, always hide, or only over games with a profile.
 
 <div align="center"><img src="docs/screenshots/overlay.png" alt="The overlay's three layouts" width="640"></div>
 
@@ -138,7 +143,7 @@ Off by default, and worth turning on: a panel on the right edge, opened with a c
 
 ### Device page
 
-**Under the Hood** reads your own unit: battery health and charge cycles, storage wear, what the charger is really delivering, the display and the cooling. The **spec sheet** behind it names the chip, memory, storage and panel, and shows where every value was read from. Nothing is looked up in a table: if your device doesn't report it, it shows a dash.
+**Under the Hood** reads your own unit: battery health and charge cycles, storage wear and when the storage chip was made, what the charger is really delivering, the display and the cooling. The **spec sheet** behind it names the chip, memory, storage and panel, and shows where every value was read from. If your device doesn't report a value, it shows a dash instead of a guess.
 
 <div align="center"><img src="docs/screenshots/device.png" alt="Device page" width="640"></div>
 
@@ -154,7 +159,7 @@ Per-game profiles that apply when you open a game and put your settings back whe
 
 ### Six themes
 
-**Signal** (default), **Crimson**, **Cyberpunk**, **Ronin**, **Ad Astra** and **Eclipse** — all dark and OLED-friendly, each with its own colours, type, shapes and background. The whole app works with a controller and with Android's larger text sizes.
+**Signal** (default), **Crimson**, **Cyberpunk**, **Ronin**, **Ad Astra** and **Eclipse** — all dark and OLED-friendly, each with its own colours, type, shapes and background. Every page can be used with a controller (the sliders need a touch) and with Android's larger text sizes.
 
 <div align="center"><img src="docs/screenshots/themes.png" alt="PULSE's six themes" width="720"></div>
 
@@ -200,7 +205,7 @@ Requires Android 12+ (`minSdk 31`).
 - **Enable AutoTDP** — turns the closed-loop controller on as the default for foreground games.
 - **FPS target** — the rate to hold (options depend on the device's panel).
 - **Bias** — Efficient / Balanced / Smooth (the power and responsiveness trade described above).
-- **Aggressive park** — switches the prime cores off in games that don't need them, and back on the moment frames dip.
+- **Aggressive park** — switches the prime cores off in games that don't need them, and back on when frames dip.
 - **Per game** — give a game its own mode and target; it always wins over the global setting.
 
 </details>
@@ -222,7 +227,7 @@ Requires Android 12+ (`minSdk 31`).
 - **Power tier** — AAA/Max, Balanced, Power Saving, Custom.
 - **Power Target** — master slider scaling all clusters + GPU together (CPU-only mode optional).
 - **Per-cluster CPU caps / GPU cap / floors / prime-boost limit** — fine-grained manual control.
-- **Governor** — Performance / Balanced / Power Save.
+- **Governor** — Performance / Balanced / Power Save, in Custom. Each preset sets its own.
 - **Render scale / refresh rate** — display levers.
 
 </details>
@@ -231,8 +236,10 @@ Requires Android 12+ (`minSdk 31`).
 <summary><b>Overlay (OSD) settings</b></summary>
 
 - **Enable overlay** — float the telemetry stats over games (needs Display-over-apps permission).
+- **Layout, size and position** — Compact, Detailed or Full, each 60–100 %; six spots (top or bottom, left, centre or right). Compact keeps its own place, apart from Detailed and Full.
+- **Move overlay** — in Settings, the Quick Access bar or PULSE's notification: drag the overlay anywhere or nudge it with the D-pad, then Done (A or B). Locked, it never takes your taps or controller.
 - **Elements** — pick which readouts show (FPS, clocks, temps, draw, battery-remaining, session timer, etc.).
-- The OSD shows over any game and hides automatically over PULSE itself, the home screen, and Android UI.
+- The OSD shows over any game and hides automatically over PULSE itself, the home screen, and Android UI. If your home app runs games itself, like DroidDeck, it shows there too.
 
 </details>
 
@@ -240,7 +247,7 @@ Requires Android 12+ (`minSdk 31`).
 <summary><b>RGB, profiles and automation</b></summary>
 
 - **RGB mode** — Off / Battery / Heat / Manual per-stick colour + brightness.
-- **Saved setups** — save / edit / delete / reorder / import / export.
+- **Saved setups** — save / edit / delete / import / export.
 - **Automation** — reapply-on-boot, sleep-aware switching, Quick Settings tile behaviour.
 - **Theme** — Signal / Crimson / Cyberpunk / Ronin / Ad Astra / Eclipse.
 
@@ -286,7 +293,7 @@ Your firmware does not expose the `PServerBinder` service PULSE needs to write p
 <details>
 <summary><b>AutoTDP will not hold 60 fps in a heavy game.</b></summary>
 
-If one CPU core is pegged and the chip is already at its frequency ceiling, that is a hardware wall — no tuner can pull more frames out of it. AutoTDP detects this and stops burning power chasing the impossible, holding the best achievable rate cool and efficient instead. Try the **Smooth** mode if you want it to lean harder into frames at the cost of more heat/power.
+If one CPU core is pegged and the chip is already at its frequency ceiling, that is a hardware wall — no tuner can pull more frames out of it. AutoTDP then gets as close to the target as it can. Try the **Smooth** mode if you want it to lean harder into frames at the cost of more heat and power, or pick a lower target the game can hold.
 
 </details>
 
@@ -300,7 +307,7 @@ Under heavy load these chips genuinely run hot, and a hot chip needs airflow —
 <details>
 <summary><b>The OSD overlay is not showing.</b></summary>
 
-Make sure **Display over other apps** and **Usage access** are both granted, and that the overlay is enabled in settings. The OSD intentionally hides over PULSE itself, the home screen, and Android UI.
+Make sure **Display over other apps** and **Usage access** are both granted, and that the overlay is enabled in settings. The OSD intentionally hides over PULSE itself, the home screen (unless your home app runs games itself, like DroidDeck), and Android UI.
 
 </details>
 
@@ -312,9 +319,16 @@ DroidDeck 0.7.11 ignores Android's per-app frame cap, so set the game's (or Stea
 </details>
 
 <details>
+<summary><b>The Duo Lite Plus uses more battery than the Thor when nothing is running.</b></summary>
+
+That is mostly its screens. The Duo has two LCD screens, and their backlights use power even on a dark picture; the Thor's two are AMOLED. With PULSE open and both screens at full brightness, my Duo drew about 3.8 W and my Thor about 2.3 W. With both screens dimmed, the Duo dropped to about 1.6 W. PULSE and its fan control were about 0.2 W of that on either one. Turning the brightness down helps: with only the main screen at half, the Duo went from 3.9 W to 3.0 W in one test.
+
+</details>
+
+<details>
 <summary><b>I'm uninstalling PULSE.</b></summary>
 
-Turn it off with the main switch first. That hands the clocks, fan, refresh rate and lights back to your device.
+Set the render scale back to Native if you changed it, then turn PULSE off with the main switch. That hands the clocks, fan and lights back to your device. If you picked a refresh rate in PULSE, set it again in Android's display settings.
 
 </details>
 
@@ -339,7 +353,7 @@ Debug APK lands in `app/build/outputs/apk/debug/`. A signing config is picked up
 
 ## Development and AI assistance
 
-PULSE is developed with substantial help from an AI coding assistant (Anthropic's Claude). A large share of the source code, and most of this README and the project's documentation, were written with that assistance under the maintainer's direction and review. Every change is built, unit-tested, and verified on real hardware before it ships.
+PULSE is developed with substantial help from an AI coding assistant (Anthropic's Claude). A large share of the source code, and most of this README and the project's documentation, were written with that assistance under the maintainer's direction and review. Every release is built, unit-tested, and checked on real hardware before it ships.
 
 This is disclosed in the interest of transparency — if you're evaluating, contributing to, or forking PULSE, you should know how it is built.
 

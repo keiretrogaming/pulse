@@ -101,6 +101,13 @@ enum class ControllerRail {
      * vs stock's 16.41 W.
      */
     THERMAL_BUDGET,
+
+    /**
+     * AYANEO Pocket FIT Elite only (2026-12-29, owner's choice): its prime cores sat at their limit all the time in Queen's
+     * Domain, 13 W against the Odin's 9. An adaptive limit for them, beside the controller ([PrimeLimiter]), which ignores
+     * this rail. Not for the Odin 3 and Portal: there the prime moves freely, and a prime limit saved nothing (2026-11-22).
+     */
+    PRIME_LIMIT,
     ;
 
     companion object {
@@ -182,7 +189,52 @@ data class DeviceProfile(
      * powersave/performance/schedutil/WALT (2026-11-27); AYN's modes leave the governor alone (Odin, measured twice).
      */
     val holdsSessionGovernor: Boolean = false,
-)
+    /**
+     * The vendor keeps its own performance modes in a file PULSE can read ([AyaneoModes]), so between games the clocks go
+     * back to the vendor's CURRENT mode (its CPU caps and governor, left writable so its mode button works) instead of to
+     * PULSE's capture. AYANEO only (2026-12-04); AYN's modes only raise floors and keep no such file.
+     */
+    val followsVendorModes: Boolean = false,
+    /**
+     * Between games, while PULSE is on, the CPU runs `walt` where the vendor's mode would put `schedutil`
+     * ([GovernorHold.betweenGames]); with PULSE off or closed the vendor's own governor comes back. AYANEO only (the
+     * owner's choice, 2026-12-21): the AYN and Retroid devices run walt from the factory.
+     */
+    val waltBetweenGames: Boolean = false,
+    /**
+     * The vendor's display service leaves Qualcomm's CPU floor stuck at the top, and restarting the perf2 HAL clears it
+     * ([StuckFloor]). AYANEO Pocket FIT Elite only (video-mode panel, 2026-11-30); no AYN or Retroid row may ever restart a
+     * vendor service — the Odin 3 runs the same service on a command-mode panel and never hits the leak.
+     */
+    val clearsStuckVendorFloor: Boolean = false,
+    /**
+     * AutoTDP may switch the idle prime cores off inside an app that runs PC games only while one runs
+     * ([GameIdentity.mayPark]). Wine asks once, at its start, which cores there are, and keeps every game process to them:
+     * Queen's Domain, started while DroidDeck's quiet menu had cores 6-7 off, stayed on 0-5 for good (2026-12-29: main cores
+     * at 100 %, 15-19 W, 90 C). AYANEO only so far (the owner's choice); every device has the same rule and the same risk.
+     */
+    val parksOnlyWithPcGame: Boolean = false,
+    /**
+     * The vendor's performance mode writes its own, lower CPU and GPU limits when apps switch, sometimes in the moment PULSE
+     * has the files open for its own ([VendorModeLimits]). Retroid Pocket Duo Lite Plus only (2026-12-22); AYN's modes only
+     * raise floors.
+     */
+    val vendorModeLowersLimits: Boolean = false,
+    /**
+     * AAA / Max leaves the CPU limits read-only ([VendorModeLimits.locksCpu]), because the maker's app was seen writing its
+     * own lower ones into the open files: the Duo Lite Plus (2026-12-22, 1497 / 2073 / 2150 of 1843 / 2400 / 2803 MHz) and the
+     * Odin 3 Portal (2026-12-26, fw .259: 3072 / 4089 of 3532 / 4320 MHz about 6 s into a game, at 64 C with nothing cooling).
+     */
+    val fullSpeedLocksCpu: Boolean = false,
+    /**
+     * The governor AAA / Max sets ([GovernorController.OPTIONS] label). "Balanced" on the Duo Lite Plus (the user's choice,
+     * 2026-12-26): the CPU may go up to full speed but is not held there. Everywhere else Performance, see PowerTierTest.
+     */
+    val maxTierGovernor: String? = PowerTier.MAX.governorLabel,
+) {
+    /** The governor a preset [tier] sets on this device; null = it sets none (Custom). */
+    fun governorLabel(tier: PowerTier): String? = if (tier == PowerTier.MAX) maxTierGovernor else tier.governorLabel
+}
 
 object DeviceProfiles {
 
@@ -209,6 +261,9 @@ object DeviceProfiles {
             ControllerRail.MAIN_CEILING,
         ),
     )
+
+    /** AYN Odin 3 Portal: an [ODIN3] in every rule but one. The Odin 3 (fw .187) kept its AAA / Max limits where checked. */
+    val ODIN3_PORTAL = ODIN3.copy(name = "AYN Odin 3 Portal (Dragonwing Q8)", fullSpeedLocksCpu = true)
 
     /**
      * AYN Thor + Retroid Pocket 6 + Retroid Pocket Nova — SD 8 Gen 2 (`QCS8550`), Adreno 740, Android 13. The MAIN panels
@@ -247,12 +302,16 @@ object DeviceProfiles {
         appliesOdinPowerTuning = true,
         capMechanism = CapMechanism.GAME_MODE_CUSTOM,
         panelRates = listOf(60, 90, 120, 144),
-        controllerRails = ODIN3.controllerRails,
+        controllerRails = ODIN3.controllerRails + ControllerRail.PRIME_LIMIT,
         // Measured 2026-11-26 (Nine Kings, its own fps limit off, PULSE off so the clocks were free, the display's own
         // measured_fps): every cap held within ~1 fps at its panel mode (30/40/60/120 @120, 36/48/72/144 @144, 90 @90)
         // EXCEPT 45 @90 Hz: 39.7-43.4 over 15 s, while 30 @90 held 29.5 and the game rendered 89.5 uncapped at 90.
         unpacedCaps = setOf(45),
         holdsSessionGovernor = true,
+        followsVendorModes = true,
+        waltBetweenGames = true,
+        clearsStuckVendorFloor = true,
+        parksOnlyWithPcGame = true,
     )
 
     /** Unknown hardware: conservative — Smart release, no watt cap/settle, and NO cap writes at all. */
@@ -265,13 +324,39 @@ object DeviceProfiles {
         panelRates = listOf(60),
     )
 
+    /**
+     * Retroid Pocket Duo Lite Plus (Dragonwing `CQ7790S`, two built-in screens, both fixed at 60 Hz). Unknown-hardware
+     * clock rules (no watt cap, no settle, no clock table of another chip), plus Android's per-app fps cap
+     * (`cmd game set --mode 4`): 30 held 29.95 fps on 9 Kings with both panels at 60 Hz (2026-12, Codex's C3 run). Both
+     * screens are left to Android: PULSE writes no refresh setting there ([com.kei.pulse.data.RefreshRateController]).
+     * Matched by the exact product model AND the chip, so another CQ7790S device stays [UNKNOWN].
+     */
+    val DUO_LITE_PLUS = UNKNOWN.copy(
+        name = "Retroid Pocket Duo Lite Plus (Dragonwing CQ7790S)",
+        capMechanism = CapMechanism.GAME_MODE_CUSTOM,
+        vendorModeLowersLimits = true,
+        fullSpeedLocksCpu = true,
+        maxTierGovernor = PowerTier.BALANCED.governorLabel,
+    )
+
     /** Resolve by `ro.soc.model` (the gating key everywhere in PULSE); null/unknown ⇒ [UNKNOWN]. */
-    fun forSoc(socModel: String?): DeviceProfile = when (socModel?.trim()?.uppercase()) {
-        "CQ8725S" -> ODIN3
+    fun forSoc(socModel: String?): DeviceProfile = forDevice(socModel) { android.os.Build.MODEL }
+
+    /** [forSoc] with the product model given; it is read only for a chip two devices share (CQ8725S, CQ7790S). */
+    fun forDevice(socModel: String?, productModel: () -> String?): DeviceProfile = when (socModel?.trim()?.uppercase()) {
+        "CQ8725S" -> if (isOdin3Portal(runCatching(productModel).getOrNull())) ODIN3_PORTAL else ODIN3
         "QCS8550" -> SD8GEN2
         "SM8750P" -> POCKET_FIT_ELITE
+        "CQ7790S" -> if (isDuoLitePlus(runCatching(productModel).getOrNull())) DUO_LITE_PLUS else UNKNOWN
         else -> UNKNOWN
     }
+
+    /** The AYN Odin 3 Portal (`ro.product.model` "Odin3 Portal"). */
+    fun isOdin3Portal(productModel: String?): Boolean = productModel?.trim().equals("Odin3 Portal", ignoreCase = true)
+
+    /** The Retroid Pocket Duo Lite Plus (`ro.product.model`). */
+    fun isDuoLitePlus(productModel: String?): Boolean =
+        productModel?.trim().equals("Retroid Pocket Duo Lite Plus", ignoreCase = true)
 
     /**
      * Devices with a SECOND BUILT-IN panel (the Thor's "Screen-2"), keyed on `ro.product.model` — the SoC

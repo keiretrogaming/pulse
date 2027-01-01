@@ -357,8 +357,18 @@ fun OverlayPreviewPane(
     opacityPercent: Int,
     modifier: Modifier = Modifier,
     scalePercent: Int = com.kei.pulse.model.OverlayScale.DEFAULT,
+    /** Where the layout sits; the preview puts it in the same spot (a dragged one: top-left). */
+    anchor: com.kei.pulse.model.OverlayAnchor = com.kei.pulse.model.OverlayAnchor.TOP,
 ) {
     val s = LocalPulseStyle.current
+    val align = when (anchor) {
+        com.kei.pulse.model.OverlayAnchor.TOP -> Alignment.TopCenter
+        com.kei.pulse.model.OverlayAnchor.TOP_RIGHT -> Alignment.TopEnd
+        com.kei.pulse.model.OverlayAnchor.BOTTOM_LEFT -> Alignment.BottomStart
+        com.kei.pulse.model.OverlayAnchor.BOTTOM -> Alignment.BottomCenter
+        com.kei.pulse.model.OverlayAnchor.BOTTOM_RIGHT -> Alignment.BottomEnd
+        com.kei.pulse.model.OverlayAnchor.TOP_LEFT, com.kei.pulse.model.OverlayAnchor.CUSTOM -> Alignment.TopStart
+    }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionTitle("Preview")
         Box(
@@ -382,19 +392,19 @@ fun OverlayPreviewPane(
                     radius = size.width * 0.35f, center = Offset(size.width * 0.7f, base),
                 )
             }
-            Box(Modifier.padding(top = 8.dp)) {
+            Box(Modifier.matchParentSize().padding(vertical = 8.dp, horizontal = 4.dp), contentAlignment = align) {
                 // Full at 100 % is taller than the preview: shrink the whole overlay to fit rather than cut it.
                 ScaleDownToFit {
                     OverlayBody(
                         stats = PreviewStats,
-                        // The preview has one layout at a time, so its size stands in for both.
-                        config = OverlayConfig(preset, opacityPercent, true, elements, scalePercent, scalePercent),
+                        // The preview has one layout at a time, so its size stands in for all three.
+                        config = OverlayConfig(preset, opacityPercent, true, elements, scalePercent, scalePercent, scalePercent),
                     )
                 }
             }
         }
         Text(
-            "While the overlay is unlocked, tap LAYOUT in game to cycle it. Your item choices stay as they are.",
+            "Switch layouts here or in the Quick Access bar. Picking one shows its own set of items; change them below.",
             style = metaStyle(12.5.sp),
         )
     }
@@ -420,7 +430,7 @@ private val PreviewStats = OverlayStats(
     powerDrawW = 11.9f,
     minutesLeft = 122,
     autoTdp = AutoTdpReadout(
-        cpuClusters = listOf(ClusterReadout(100, 3100), ClusterReadout(55, 1940)),
+        cpuClusters = listOf(ClusterReadout(55, 1940)),
         gpuCapPercent = 100,
         gpuMhz = 734,
         targetFps = 60,

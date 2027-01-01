@@ -16,6 +16,8 @@ import com.kei.pulse.model.FanCurve
 import com.kei.pulse.model.FanTempController
 import com.kei.pulse.model.OverlayElement
 import com.kei.pulse.model.OverlayPreset
+import com.kei.pulse.model.OverlayAnchor
+import com.kei.pulse.model.OverlayPlacement
 import com.kei.pulse.model.OverlayScale
 import com.kei.pulse.model.AutoTdpBias
 import com.kei.pulse.model.RgbMode
@@ -75,6 +77,7 @@ class SettingsStorage(private val context: Context) {
     private val gpuFloorPercentKey = intPreferencesKey("gpu_floor_percent")
     private val cpuFloorPercentKey = intPreferencesKey("cpu_floor_percent")
     private val managedFanModeKey = intPreferencesKey("managed_fan_mode")
+    private val fanModeBeforeOffKey = intPreferencesKey("fan_mode_before_master_off")
     private val activeTierKey = stringPreferencesKey("active_tier_label")
     private val primeCoreBoostKey = booleanPreferencesKey("prime_core_boost_limited")
     private val learnedPeakKey = floatPreferencesKey("learned_peak_w")
@@ -105,6 +108,11 @@ class SettingsStorage(private val context: Context) {
     private val overlayScaleFullKey = intPreferencesKey("overlay_scale_full")
     private val overlayPosXKey = intPreferencesKey("overlay_pos_x")
     private val overlayPosYKey = intPreferencesKey("overlay_pos_y")
+    private val overlayScaleCompactKey = intPreferencesKey("overlay_scale_compact")
+    private val overlayPanelAnchorKey = stringPreferencesKey("overlay_panel_anchor")
+    private val overlayCompactAnchorKey = stringPreferencesKey("overlay_compact_anchor")
+    private val overlayCompactPosXKey = intPreferencesKey("overlay_compact_pos_x")
+    private val overlayCompactPosYKey = intPreferencesKey("overlay_compact_pos_y")
     private val fanCurveKey = stringPreferencesKey("fan_curve")
     private val fanResponseKey = intPreferencesKey("fan_response_step")
     private val fanBiasKey = intPreferencesKey("fan_bias")
@@ -175,6 +183,12 @@ class SettingsStorage(private val context: Context) {
             overlayScaleFull = OverlayScale.clamp(preferences[overlayScaleFullKey] ?: OverlayScale.DEFAULT),
             overlayPosX = preferences[overlayPosXKey] ?: 24,
             overlayPosY = preferences[overlayPosYKey] ?: 48,
+            overlayScaleCompact = OverlayScale.clamp(preferences[overlayScaleCompactKey] ?: OverlayScale.DEFAULT),
+            // No key = a pre-hotfix install: the panels stay where they were dragged, Compact at the top centre.
+            overlayPanelAnchor = OverlayAnchor.parse(preferences[overlayPanelAnchorKey]) ?: OverlayAnchor.CUSTOM,
+            overlayCompactAnchor = OverlayAnchor.parse(preferences[overlayCompactAnchorKey]) ?: OverlayAnchor.TOP,
+            overlayCompactPosX = preferences[overlayCompactPosXKey] ?: 0,
+            overlayCompactPosY = preferences[overlayCompactPosYKey] ?: 0,
             rgbMode = preferences[rgbModeKey]?.let(::parseRgbMode) ?: RgbMode.OFF,
             rgbManualTarget = preferences[rgbManualTargetKey]?.let(::parseRgbStick) ?: RgbStick.BOTH,
             rgbManualLeftColor = preferences[rgbManualLeftColorKey] ?: 0xFF3F6BFF.toInt(),
@@ -222,6 +236,12 @@ class SettingsStorage(private val context: Context) {
             preferences[pulseEnabledKey] = enabled
             // Turning PULSE on starts a new managed period, so the next OFF must hand back again.
             if (enabled) preferences[stockHandBackDoneKey] = false
+            // The fan mode the hand-back put aside comes back, unless another was picked meanwhile.
+            if (enabled) {
+                val kept = preferences[fanModeBeforeOffKey]
+                if (kept != null && preferences[managedFanModeKey] == null) preferences[managedFanModeKey] = kept
+                preferences.remove(fanModeBeforeOffKey)
+            }
         }
     }
 
@@ -229,8 +249,15 @@ class SettingsStorage(private val context: Context) {
     suspend fun stockHandBackDone(): Boolean =
         context.settingsDataStore.data.first()[stockHandBackDoneKey] ?: false
 
+    /**
+     * Record the hand-back as done — only if PULSE is still off, checked in the same write. The hand-back takes seconds:
+     * if PULSE was turned back on meanwhile, recording it made the NEXT master off skip the hand-back and leave PULSE's
+     * tuning on the device (2.0.5; 2026-12-21 review). Absent = PULSE on (the default).
+     */
     suspend fun persistStockHandBackDone() {
-        context.settingsDataStore.edit { preferences -> preferences[stockHandBackDoneKey] = true }
+        context.settingsDataStore.edit { preferences ->
+            if (preferences[pulseEnabledKey] == false) preferences[stockHandBackDoneKey] = true
+        }
     }
 
     suspend fun persistOverlayEnabled(enabled: Boolean) {
@@ -307,20 +334,31 @@ class SettingsStorage(private val context: Context) {
         }
     }
 
-    /** The Detailed or Full overlay's size (Compact has none — ignored). */
+    /** One overlay layout's size. */
     suspend fun persistOverlayScale(preset: OverlayPreset, percent: Int) {
         val key = when (preset) {
-            OverlayPreset.COMPACT -> return
+            OverlayPreset.COMPACT -> overlayScaleCompactKey
             OverlayPreset.DETAILED -> overlayScaleDetailedKey
             OverlayPreset.FULL -> overlayScaleFullKey
         }
         context.settingsDataStore.edit { preferences -> preferences[key] = OverlayScale.clamp(percent) }
     }
 
-    suspend fun persistOverlayPosition(x: Int, y: Int) {
+    /**
+     * Where an overlay layout group sits ([OverlayPlacement]): a picked spot, or [OverlayAnchor.CUSTOM] with the dragged
+     * top-left. A picked spot leaves the last dragged position saved.
+     */
+    suspend fun persistOverlaySpot(group: OverlayPlacement.Group, spot: OverlayPlacement.Spot) {
         context.settingsDataStore.edit { preferences ->
-            preferences[overlayPosXKey] = x
-            preferences[overlayPosYKey] = y
+            val (anchorKey, xKey, yKey) = when (group) {
+                OverlayPlacement.Group.COMPACT -> Triple(overlayCompactAnchorKey, overlayCompactPosXKey, overlayCompactPosYKey)
+                OverlayPlacement.Group.PANEL -> Triple(overlayPanelAnchorKey, overlayPosXKey, overlayPosYKey)
+            }
+            preferences[anchorKey] = spot.anchor.name
+            if (spot.anchor == OverlayAnchor.CUSTOM) {
+                preferences[xKey] = spot.x
+                preferences[yKey] = spot.y
+            }
         }
     }
 
@@ -570,6 +608,19 @@ class SettingsStorage(private val context: Context) {
     suspend fun persistManagedFanMode(mode: Int?) {
         context.settingsDataStore.edit { preferences ->
             if (mode == null) preferences.remove(managedFanModeKey) else preferences[managedFanModeKey] = mode
+        }
+    }
+
+    /**
+     * Master off: PULSE lets go of the fan but remembers the user's pick for the next ON. It used to be erased, so after
+     * off and on again no fan mode was selected and PULSE left the fan alone (2.0.5 and before). Only while PULSE is really
+     * off, checked in the same write: a hand-back finishing after PULSE was turned back on must not touch the pick.
+     */
+    suspend fun releaseFanForMasterOff() {
+        context.settingsDataStore.edit { preferences ->
+            if (preferences[pulseEnabledKey] != false) return@edit
+            preferences[managedFanModeKey]?.let { preferences[fanModeBeforeOffKey] = it }
+            preferences.remove(managedFanModeKey)
         }
     }
 

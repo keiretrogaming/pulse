@@ -50,6 +50,8 @@ import com.kei.pulse.model.PerformanceProfile
 import com.kei.pulse.model.PowerTier
 import com.kei.pulse.model.ProfileSource
 import com.kei.pulse.model.ProfileStateResolver
+import com.kei.pulse.model.StockBinding
+import com.kei.pulse.overlay.batteryMinutesLeft
 import com.kei.pulse.ui.v2.ScrollMoreHint
 import com.kei.pulse.ui.v2.fadeBelow
 import com.kei.pulse.ui.v2.hasMoreBelow
@@ -69,6 +71,8 @@ private data class InstalledApp(
 @Composable
 fun PerAppScreen(
     configs: List<PerAppConfig>,
+    /** "Use per-game profiles" in Settings. Off: the saved ones are kept and none applies. */
+    profilesOn: Boolean = true,
     learnedPackages: Set<String> = emptySet(),
     profiles: List<PerformanceProfile>,
     batteryCapacityWh: Float,
@@ -132,7 +136,11 @@ fun PerAppScreen(
                 subtitle = if (setUp == 0) "Per-game profiles" else "Per-game profiles · $setUp set up",
             )
             Text(
-                text = "Tap a game to give it its own mode, frame target, fan and overlay. Games you've set up are listed first.",
+                text = if (profilesOn || configs.isEmpty()) {
+                    "Tap a game to give it its own mode, frame target, fan and overlay. Games you've set up are listed first."
+                } else {
+                    "Per-game profiles are off in Settings, so the ones you've set up aren't used. Saving one turns them back on."
+                },
                 style = com.kei.pulse.ui.v2.metaStyle(13.sp),
             )
 
@@ -232,7 +240,7 @@ fun PerAppScreen(
     }
 }
 
-private fun bindingSummary(config: PerAppConfig?, profiles: List<PerformanceProfile>): String {
+internal fun bindingSummary(config: PerAppConfig?, profiles: List<PerformanceProfile>): String {
     if (config == null) return "Not configured"
     val parts = mutableListOf<String>()
     when {
@@ -240,6 +248,7 @@ private fun bindingSummary(config: PerAppConfig?, profiles: List<PerformanceProf
         PerAppConfig.isAuto(config.profileBinding) ->
             parts += "AutoTDP" + (config.fpsTarget?.let { " ${PerAppConfig.fpsTargetLabel(it)}" + if (it > 0) " fps" else "" } ?: "") +
                 when (config.aggressivePark) { true -> " · Park"; false -> " · No-park"; null -> "" }
+        StockBinding.isStock(config.profileBinding) -> parts += "Stock"
         else -> PerAppConfig.tierFromBinding(config.profileBinding)?.let { parts += it.label }
             ?: run { parts += profiles.firstOrNull { it.id == config.profileBinding }?.name ?: "Saved setup" }
     }
@@ -249,9 +258,8 @@ private fun bindingSummary(config: PerAppConfig?, profiles: List<PerformanceProf
     return if (parts.isEmpty()) "Not configured" else parts.joinToString(" · ")
 }
 
-/** "3h 51m" style runtime from a full battery at the given sustained draw. */
-private fun formatRuntime(capacityWh: Float, watts: Float): String {
-    val totalMinutes = (capacityWh / watts * 60f).toInt()
+/** "3h 51m" style. */
+private fun formatRuntime(totalMinutes: Int): String {
     val h = totalMinutes / 60
     val m = totalMinutes % 60
     return if (h > 0) "${h}h ${m}m" else "${m}m"
@@ -334,10 +342,11 @@ private fun PerAppRow(
                         style = com.kei.pulse.ui.v2.numStyle(15.sp, st.ink).copy(fontWeight = FontWeight.SemiBold),
                         maxLines = 1,
                     )
-                    if (batteryCapacityWh > 0f) {
-                        // Runtime from the same average draw — the realistic figure.
+                    // Runtime from a full battery at that draw, by the side rail's and overlay's own rule (none below 0.5 W).
+                    val minutes = batteryMinutesLeft(batteryCapacityWh, batteryPercent = 100, smoothedWatts = drawW, discharging = true)
+                    if (minutes != null) {
                         Text(
-                            text = "≈ ${formatRuntime(batteryCapacityWh, drawW)}",
+                            text = "≈ ${formatRuntime(minutes)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -411,7 +420,9 @@ private fun PerAppConfigDialog(
                     profiles
                         .filter { it.source != ProfileSource.VIRTUAL || it.id == ProfileStateResolver.STOCK_PROFILE_ID }
                         .forEach { profile ->
-                            DialogChip(profile.name, profileBinding == profile.id) {
+                            val picked = profileBinding == profile.id ||
+                                (profile.id == ProfileStateResolver.STOCK_PROFILE_ID && StockBinding.isStock(profileBinding))
+                            DialogChip(profile.name, picked) {
                                 profileBinding = profile.id
                             }
                         }
@@ -496,8 +507,8 @@ private fun PerAppConfigDialog(
 
                 Text(
                     text = "Applied when you open this app, and your settings come back when you leave it. \"Default\" leaves that control alone. " +
-                        "AutoTDP runs the panel at its highest refresh rate and trims the CPU and GPU to hold your FPS target at the " +
-                        "lowest power, with the fan mode you pick on the Tune page. Custom uses your own limits; for limits only this " +
+                        "AutoTDP runs the panel at its highest refresh rate and trims clocks your FPS target doesn't need, " +
+                        "with the fan mode you pick on the Tune page. Custom uses your own limits; for limits only this " +
                         "app uses, save a setup under Custom on the Tune page and pick it here.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -148,17 +148,26 @@ object FrameLimiter {
     }
 
     /**
-     * Remove the cap (per‑mechanism; a no‑op on hardware with none). Returns true when nothing refused.
+     * Remove the cap (per‑mechanism; a no‑op on hardware with none). Returns true when every command ran and nothing
+     * refused: a call that never reached the device used to count, and the cap was forgotten while still in force.
      *
      * A failed CLEAR is the worse of the two failures: the cap is per‑app and PERSISTENT, so it outlives the
      * session — and it outlives PULSE itself.
      */
-    fun clear(mechanism: CapMechanism, pkg: String, shellOverride: Boolean = false): Boolean {
+    fun clear(
+        mechanism: CapMechanism,
+        pkg: String,
+        shellOverride: Boolean = false,
+        run: (String) -> Result<String?> = RootSupport::runRootCommandResult,
+    ): Boolean {
         val commands = clearCommands(mechanism, pkg, shellOverride)
         if (commands.isEmpty()) return true
-        val rejected = commands
-            .map { it to RootSupport.runRootCommand(it) }
-            .firstOrNull { isRejection(it.second) }
+        val outcomes = commands.map { it to run(it) }
+        outcomes.firstOrNull { it.second.isFailure }?.let { (cmd, _) ->
+            PulseLog.e(TAG, "cap clear pkg=$pkg NOT SENT [$cmd] — the root call failed; it stays recorded and is cleared at the next start")
+            return false
+        }
+        val rejected = outcomes.map { it.first to it.second.getOrNull() }.firstOrNull { isRejection(it.second) }
         if (rejected != null) {
             PulseLog.e(
                 TAG,

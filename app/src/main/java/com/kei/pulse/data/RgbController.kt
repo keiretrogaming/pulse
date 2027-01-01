@@ -34,7 +34,11 @@ import com.kei.pulse.root.RootSupport
  * Phase 1: manual color + the two "info LED" mappings — [batteryColor] (Game-Boy-Color style green→red as it
  * drains) and [heatColor] (blue→orange→dark-red as it heats). Reactive-audio is a later phase.
  */
-class RgbController(context: Context? = null) {
+class RgbController(
+    context: Context? = null,
+    /** The root channel. A parameter only so a test can make a write fail; the app always uses the default. */
+    private val root: (String) -> Result<String?> = RootSupport::runRootCommandResult,
+) {
 
     // The user's TRUE pre-PULSE color + brightness, persisted so they survive a process death: captured the
     // first time PULSE writes over a NON-PULSE color, and [off] restores them even if THIS process never wrote
@@ -58,10 +62,10 @@ class RgbController(context: Context? = null) {
         availableCached?.let { return it }
         // Read through the Result: the root channel reports an absent key as a SUCCESS with no text (it drops the
         // "null" `settings get` prints), which must not read as "no reply yet" (see [settingValue]).
-        val color = settingValue(RootSupport.runRootCommandResult("settings get system $KEY_COLOR"))
+        val color = settingValue(root("settings get system $KEY_COLOR"))
         // The on/off key is read only when the colour key is genuinely absent — the common case costs one read.
         val enabled = if (color == ABSENT) {
-            settingValue(RootSupport.runRootCommandResult("settings get system $KEY_ENABLED"))
+            settingValue(root("settings get system $KEY_ENABLED"))
         } else {
             null
         }
@@ -82,7 +86,7 @@ class RgbController(context: Context? = null) {
     private fun captureOriginal() {
         if (captured) return
         captured = true
-        val current = RootSupport.runRootCommand("settings get system $KEY_COLOR")?.trim()?.takeIf { it != "null" }
+        val current = root("settings get system $KEY_COLOR").getOrNull()?.trim()?.takeIf { it != "null" }
         // If the LED currently shows PULSE's OWN last-written color (we restarted/crashed while driving it),
         // keep the persisted true original instead of capturing PULSE's leftover as if it were the user's.
         if (prefs?.getBoolean(PREF_DONE, false) == true && current != null && current == prefs.getString(PREF_LAST, null)) {
@@ -92,7 +96,7 @@ class RgbController(context: Context? = null) {
         }
         // Genuine pre-PULSE state (first use, or the user changed it while PULSE was off) — THIS is the original.
         savedColor = current
-        savedBrightness = RootSupport.runRootCommand("settings get system $KEY_BRIGHTNESS")?.trim()?.takeIf { it != "null" }
+        savedBrightness = root("settings get system $KEY_BRIGHTNESS").getOrNull()?.trim()?.takeIf { it != "null" }
         prefs?.edit()
             ?.putBoolean(PREF_DONE, true)
             ?.putString(PREF_ORIG_COLOR, savedColor)
@@ -108,7 +112,8 @@ class RgbController(context: Context? = null) {
     private fun applyBrightness(level: Float) {
         captureOriginal()
         if (brightnessLevel == level) return
-        RootSupport.runRootCommand("settings put system $KEY_BRIGHTNESS $level")
+        // Recorded only when the write worked, so a failed one is retried on the next update (2.0.5 never retried it).
+        if (root("settings put system $KEY_BRIGHTNESS $level").isFailure) return
         brightnessLevel = level
     }
 
@@ -140,7 +145,8 @@ class RgbController(context: Context? = null) {
         val changed = colorPair != lastWritten
         if (!changed && now - lastWriteMs < REASSERT_MS) return
         // Single-quote the color: it starts with '#', which the shell would otherwise treat as a comment.
-        RootSupport.runRootCommand("settings put system $KEY_COLOR '$colorPair'")
+        // A failed write is not recorded: the next update retries it instead of waiting out REASSERT_MS.
+        if (root("settings put system $KEY_COLOR '$colorPair'").isFailure) return
         lastWritten = colorPair
         lastWriteMs = now
         // Remember PULSE's own write so a later captureOriginal can tell its leftover from the user's color.
@@ -158,14 +164,14 @@ class RgbController(context: Context? = null) {
     fun switchLightsOnForPick() {
         aya?.let { it.switchLightsOnForPick(); return }
         if (!available()) return
-        val current = RootSupport.runRootCommand("settings get system $KEY_ENABLED")?.trim()
+        val current = root("settings get system $KEY_ENABLED").getOrNull()?.trim()
         val write = com.kei.pulse.model.RgbLightSwitch.onPick(current) ?: return
         // The user's own switch is captured only the first time: a later pick (after they turned the lights off with
         // the system tile) must not record PULSE's earlier "on" as the original.
         if (prefs?.getString(PREF_SWITCH_SET, null) == null) {
             prefs?.edit()?.putString(PREF_SWITCH_ORIG, current)?.apply()
         }
-        RootSupport.runRootCommand("settings put system $KEY_ENABLED '$write'")
+        root("settings put system $KEY_ENABLED '$write'").getOrNull()
         prefs?.edit()?.putString(PREF_SWITCH_SET, write)?.apply()
         PulseLog.d(TAG, "lights on for pick: $current → $write")
     }
@@ -174,9 +180,9 @@ class RgbController(context: Context? = null) {
     private fun restoreLightSwitch() {
         val set = prefs?.getString(PREF_SWITCH_SET, null) ?: return
         val original = prefs.getString(PREF_SWITCH_ORIG, null)
-        val current = RootSupport.runRootCommand("settings get system $KEY_ENABLED")?.trim()
+        val current = root("settings get system $KEY_ENABLED").getOrNull()?.trim()
         val write = com.kei.pulse.model.RgbLightSwitch.onOff(current, set, original)
-        if (write != null) RootSupport.runRootCommand("settings put system $KEY_ENABLED '$write'")
+        if (write != null) root("settings put system $KEY_ENABLED '$write'").getOrNull()
         prefs.edit().remove(PREF_SWITCH_SET).remove(PREF_SWITCH_ORIG).apply()
         PulseLog.d(TAG, "light switch on Off: $current → ${write ?: "left as is"}")
     }

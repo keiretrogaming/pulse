@@ -14,6 +14,26 @@ import org.junit.Test
  */
 class DeviceProfilesTest {
 
+    @Test fun `the Odin 3 Portal is an Odin 3 whose AAA Max limits are locked, nothing else`() {
+        val portal = DeviceProfiles.forDevice("CQ8725S") { "Odin3 Portal" }
+        assertEquals(DeviceProfiles.ODIN3_PORTAL, portal)
+        assertTrue(portal.fullSpeedLocksCpu)
+        assertEquals(DeviceProfiles.ODIN3, portal.copy(name = DeviceProfiles.ODIN3.name, fullSpeedLocksCpu = false))
+        for (other in listOf("Odin3", "Odin3 Ultra", "", null)) {
+            assertEquals(other, DeviceProfiles.ODIN3, DeviceProfiles.forDevice("CQ8725S") { other })
+        }
+        assertEquals(DeviceProfiles.SD8GEN2, DeviceProfiles.forDevice("QCS8550") { "Odin3 Portal" })
+    }
+
+    @Test fun `AAA Max holds the Performance governor everywhere but on the Duo`() {
+        assertEquals("Balanced", DeviceProfiles.DUO_LITE_PLUS.governorLabel(PowerTier.MAX))
+        val all = DeviceProfiles.run { listOf(ODIN3, ODIN3_PORTAL, SD8GEN2, POCKET_FIT_ELITE, UNKNOWN, DUO_LITE_PLUS) }
+        for (p in all - DeviceProfiles.DUO_LITE_PLUS) assertEquals(p.name, "Performance", p.governorLabel(PowerTier.MAX))
+        for (p in all) for (t in PowerTier.entries - PowerTier.MAX) assertEquals("${p.name} $t", t.governorLabel, p.governorLabel(t))
+        // only where the maker's app was seen lowering an open limit
+        assertEquals(listOf(DeviceProfiles.ODIN3_PORTAL, DeviceProfiles.DUO_LITE_PLUS), all.filter { it.fullSpeedLocksCpu })
+    }
+
     @Test
     fun `soc resolution maps the three known devices and falls back conservatively`() {
         assertEquals(DeviceProfiles.ODIN3, DeviceProfiles.forSoc("CQ8725S"))
@@ -28,7 +48,8 @@ class DeviceProfilesTest {
     fun `pocket fit elite row - the odin's chip settings, A16 custom-mode cap, 60-90-120-144 panel`() {
         val p = DeviceProfiles.POCKET_FIT_ELITE
         // the same CPU/GPU family as the Odin's Dragonwing Q8 (identical cpufreq + kgsl tables, recon 2026-11-26)
-        assertEquals(DeviceProfiles.ODIN3.controllerRails, p.controllerRails)
+        // + PRIME_LIMIT, the AYANEO's alone (2026-12-29): its prime cores never left their limit
+        assertEquals(DeviceProfiles.ODIN3.controllerRails + ControllerRail.PRIME_LIMIT, p.controllerRails)
         assertTrue(p.appliesOdinPowerTuning)
         assertTrue(p.autoTdpWritesCpuMax)
         assertEquals(CapMechanism.GAME_MODE_CUSTOM, p.capMechanism)
@@ -45,6 +66,35 @@ class DeviceProfilesTest {
         assertTrue(DeviceProfiles.POCKET_FIT_ELITE.holdsSessionGovernor)
         for (p in listOf(DeviceProfiles.ODIN3, DeviceProfiles.SD8GEN2, DeviceProfiles.UNKNOWN)) {
             assertFalse(p.name, p.holdsSessionGovernor)
+        }
+    }
+
+    @Test
+    fun `only the pocket fit elite hands the clocks back to the vendor's own mode`() {
+        // AYANEO keeps its five modes in /data/system/aya (2026-12-04); AYN's modes only raise floors and keep no such
+        // file, so every other row keeps handing back what it captured.
+        assertTrue(DeviceProfiles.POCKET_FIT_ELITE.followsVendorModes)
+        for (p in listOf(DeviceProfiles.ODIN3, DeviceProfiles.SD8GEN2, DeviceProfiles.UNKNOWN)) {
+            assertFalse(p.name, p.followsVendorModes)
+        }
+    }
+
+    @Test
+    fun `only the pocket fit elite swaps schedutil for walt between games`() {
+        // The owner's choice (2026-12-21). Every other row runs walt from the factory: nothing to swap, nothing to write.
+        assertTrue(DeviceProfiles.POCKET_FIT_ELITE.waltBetweenGames)
+        for (p in listOf(DeviceProfiles.ODIN3, DeviceProfiles.SD8GEN2, DeviceProfiles.DUO_LITE_PLUS, DeviceProfiles.UNKNOWN)) {
+            assertFalse(p.name, p.waltBetweenGames)
+        }
+    }
+
+    @Test
+    fun `only the pocket fit elite clears the stuck Qualcomm CPU floor`() {
+        // Its video-mode panel makes the display service leave a CPU-max request held (2026-11-30); the Odin 3 runs the same
+        // service with a command-mode panel and never hits it — and no AYN or Retroid row may ever restart a vendor service.
+        assertTrue(DeviceProfiles.POCKET_FIT_ELITE.clearsStuckVendorFloor)
+        for (p in listOf(DeviceProfiles.ODIN3, DeviceProfiles.SD8GEN2, DeviceProfiles.UNKNOWN)) {
+            assertFalse(p.name, p.clearsStuckVendorFloor)
         }
     }
 
@@ -119,6 +169,16 @@ class DeviceProfilesTest {
                 DeviceProfiles.forSoc(soc).appliesOdinPowerTuning,
                 AutoTuneController.appliesOdinPowerTuning(soc),
             )
+        }
+    }
+
+    @Test
+    fun `only the pocket fit elite limits its prime cores`() {
+        for (p in listOf(DeviceProfiles.ODIN3, DeviceProfiles.ODIN3_PORTAL, DeviceProfiles.SD8GEN2, DeviceProfiles.DUO_LITE_PLUS, DeviceProfiles.UNKNOWN)) {
+            assertFalse(p.name, ControllerRail.PRIME_LIMIT in p.controllerRails)
+        }
+        for (model in listOf("AYN Thor", "Odin3", "Odin3 Portal", "Retroid Pocket Nova", "Retroid Pocket Duo Lite Plus")) {
+            assertFalse(model, ControllerRail.PRIME_LIMIT in DeviceProfiles.modelRails(model))
         }
     }
 

@@ -100,6 +100,20 @@ fun TuneHeader(
     }
 }
 
+/** What Tune shows while the main switch is off: the system runs the device, so no mode, clock or fan is claimed. */
+@Composable
+fun PulseOffCard(onTurnOn: () -> Unit) {
+    val s = LocalPulseStyle.current
+    PCard(modifier = Modifier.fillMaxWidth(), hero = true, spacing = 12.dp) {
+        Text("PULSE is off", style = bodyStyle(20.sp, s.ink, FontWeight.SemiBold))
+        Text(
+            "Your device is running on its own settings. Turn PULSE on to bring your mode, fan and lights back.",
+            style = bodyStyle(14.sp, s.inkDim),
+        )
+        GhostButton("Turn PULSE on", onClick = onTurnOn)
+    }
+}
+
 // ── Live hero card ─────────────────────────────────────────────────────────────────────────────────────────
 
 /**
@@ -268,8 +282,8 @@ fun LiveHeroCard(
             }
         } else {
             Text(
-                "Pick AutoTDP below to tune every game to a frame target at the lowest power. It pins the panel " +
-                    "to its highest refresh rate and limits each game to your target instead.",
+                "Pick AutoTDP below to hold a frame target in every game without running the clocks higher than it " +
+                    "needs. It pins the panel to its highest refresh rate and limits each game to your target instead.",
                 style = metaStyle(12.sp),
             )
         }
@@ -434,7 +448,10 @@ fun CpuGpuCard(policies: List<CpuPolicyInfo>, actualValues: Map<Int, Int>, snap:
             )
         }
         policies.firstOrNull { it.isGpu }?.let { g ->
-            val capMhz = (actualValues[g.id] ?: g.currentMaxFreq) / 1000
+            val pulseCapMhz = (actualValues[g.id] ?: g.currentMaxFreq) / 1000
+            // AYANEO's own mode can hold the GPU lower than PULSE's cap (Streaming: 734 MHz): show the real limit.
+            val vendorMhz = com.kei.pulse.model.AyaneoModes.gpuLimitMhz(snap.gpuVendorMaxHz, pulseCapMhz)
+            val capMhz = vendorMhz ?: pulseCapMhz
             val maxMhz = (g.selectableMaxFreq / 1000).coerceAtLeast(1)
             ClusterRow(
                 name = "GPU",
@@ -442,7 +459,7 @@ fun CpuGpuCard(policies: List<CpuPolicyInfo>, actualValues: Map<Int, Int>, snap:
                 value = snap.gpuMhz?.let { "$it MHz" } ?: "—",
                 fraction = snap.gpuMhz?.let { it.toFloat() / maxMhz },
                 marker = if (capMhz < maxMhz * 0.985f) capMhz.toFloat() / maxMhz else null,
-                caption = "Cap $capMhz MHz",
+                caption = if (vendorMhz != null) "Cap $capMhz MHz · AYANEO limit" else "Cap $capMhz MHz",
             )
         }
     }

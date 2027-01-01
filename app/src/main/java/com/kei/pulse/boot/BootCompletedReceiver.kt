@@ -6,6 +6,7 @@ import android.content.Intent
 import com.kei.pulse.AppContainer
 import com.kei.pulse.appwatch.ForegroundAppMonitorService
 import com.kei.pulse.appwatch.WatcherActivation
+import com.kei.pulse.model.MasterGate
 import com.kei.pulse.sleep.SleepProfileMonitorService
 import com.kei.pulse.tile.QuickSettingsTileRefresher
 import kotlinx.coroutines.CoroutineScope
@@ -36,7 +37,8 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 val container = AppContainer(context)
                 val settings = container.settingsStorage.settings.first()
                 QuickSettingsTileRefresher.requestUpdate(context)
-                if (settings.sleepProfileEnabled) {
+                // Master off means hands off (MasterGate): no sleep monitor and no boot re-apply while PULSE is off.
+                if (MasterGate.sleepMonitorRuns(settings)) {
                     SleepProfileMonitorService.start(context)
                 }
                 // Restart the watcher using the SAME rule as the pollLoop keep-alive ([WatcherActivation]):
@@ -45,14 +47,14 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 // across a reboot until the app was reopened.)
                 shouldStart = WatcherActivation.shouldRun(
                     perAppEnabled = container.perAppConfigStorage.enabled.first(),
-                    hasPerAppConfigs = container.perAppConfigStorage.configs.first().isNotEmpty(),
+                    hasPerAppConfigs = container.perAppConfigStorage.activeConfigs.first().isNotEmpty(),
                     settings = settings,
                     hasUsageAccess = ForegroundAppMonitorService.hasUsageAccess(context),
                 )
                 if (shouldStart) {
                     ForegroundAppMonitorService.start(context)
                 }
-                if (applyBootValues && settings.applyLastProfileOnBoot) {
+                if (MasterGate.bootApplies(applyBootValues, settings)) {
                     container.repository.applyPersistedLastValuesOnBoot()
                 }
             } catch (t: Throwable) {

@@ -495,6 +495,9 @@ internal fun Modifier.shrinkToFit(): Modifier = layout { measurable, constraints
 /** The smallest a label may shrink to fit; past this it is too small to read and the layout must give it room. */
 const val FIT_MIN_SCALE = 0.72f
 
+/** How often a shrunk label is measured again, a step smaller each time, before it is left as it is. */
+private const val FIT_CHECKS = 4
+
 /**
  * The one font scale (≤ 1, ≥ [minScale]) at which every group of [labels] fits [widthPx] on one line, so a row
  * of labels shrinks together. A group is one box's texts measured side by side (a label and its sub), plus
@@ -513,9 +516,19 @@ fun rememberFitScale(
     return remember(labels, widthPx, minScale, headroom) {
         if (widthPx <= 0 || widthPx == Constraints.Infinity) return@remember 1f
         labels.minOfOrNull { group ->
-            val natural = group.sumOf { (text, style) -> measurer.measure(text, style, maxLines = 1, softWrap = false).size.width } + extraPx(group)
-            // 2 % headroom: glyph hinting does not scale exactly linearly with the font size.
-            if (natural <= widthPx) 1f else widthPx * headroom / natural
+            fun widthAt(scale: Float) = extraPx(group) + group.sumOf { (text, style) ->
+                measurer.measure(text, if (scale == 1f) style else style.scaled(scale), maxLines = 1, softWrap = false).size.width
+            }
+            val natural = widthAt(1f)
+            if (natural <= widthPx) {
+                1f
+            } else {
+                // Glyph hinting does not scale exactly linearly with the font size: some headroom, then checked at that size.
+                // A mono font can round every letter up (Cyberpunk's caps line, 18 letters: 252 px where 249 fit).
+                var scale = widthPx * headroom / natural
+                repeat(FIT_CHECKS) { if (scale > minScale && widthAt(scale) > widthPx) scale *= headroom }
+                scale
+            }
         }?.coerceIn(minScale, 1f) ?: 1f
     }
 }
@@ -1310,7 +1323,10 @@ private fun DrawScope.drawEclipseTrace(values: List<Float>, ceiling: Float, ligh
     drawBead(size.width, y(values.last()), 0.9f, light)
 }
 
-/** PULSE's slider: Material's own in every theme but Eclipse, which draws its hairline and bead (same behaviour). */
+/**
+ * PULSE's slider: Material's own in every theme but Eclipse, which draws its hairline and bead (same behaviour). It draws the
+ * controller's focus ring itself: left to each page, Custom's sliders had none.
+ */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun PSlider(
@@ -1324,9 +1340,10 @@ fun PSlider(
     colors: androidx.compose.material3.SliderColors = androidx.compose.material3.SliderDefaults.colors(),
 ) {
     val s = LocalPulseStyle.current
+    val ringed = modifier.pulseFocusRing(RoundedCornerShape(50))
     if (s.crimson) {
         androidx.compose.material3.Slider(
-            value = value, onValueChange = onValueChange, modifier = modifier, enabled = enabled, valueRange = valueRange, steps = steps,
+            value = value, onValueChange = onValueChange, modifier = ringed, enabled = enabled, valueRange = valueRange, steps = steps,
             onValueChangeFinished = onValueChangeFinished, colors = colors,
             thumb = { Canvas(Modifier.size(20.dp)) { drawStarMark(center, 8.dp.toPx(), true) } },
             track = { state ->
@@ -1339,14 +1356,14 @@ fun PSlider(
     }
     if (!s.eclipse) {
         androidx.compose.material3.Slider(
-            value = value, onValueChange = onValueChange, modifier = modifier, enabled = enabled, valueRange = valueRange, steps = steps,
+            value = value, onValueChange = onValueChange, modifier = ringed, enabled = enabled, valueRange = valueRange, steps = steps,
             onValueChangeFinished = onValueChangeFinished, colors = colors,
         )
         return
     }
     val light = (if (colors.activeTrackColor == s.warn) s.warn else s.accentBright).copy(alpha = if (enabled) 1f else 0.4f)
     androidx.compose.material3.Slider(
-        value = value, onValueChange = onValueChange, modifier = modifier, enabled = enabled, valueRange = valueRange, steps = steps,
+        value = value, onValueChange = onValueChange, modifier = ringed, enabled = enabled, valueRange = valueRange, steps = steps,
         onValueChangeFinished = onValueChangeFinished, colors = colors,
         // The thumb is the bead on the line's end (drawn past its narrow slot, so the line runs the full width).
         thumb = { Canvas(Modifier.size(width = 4.dp, height = 20.dp)) { drawBead(center.x, center.y, 1.25f, light) } },

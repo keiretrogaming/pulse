@@ -144,4 +144,25 @@ class WatcherActivationTest {
         // the fan / LEDs / AutoTDP draw nothing over games, so they never raise it
         assertFalse(WatcherActivation.overlayPermissionMissing(nothing.copy(managedFanMode = FanController.CUSTOM, autoTdpDefaultEnabled = true), canDrawOverlays = false))
     }
+
+    // Opening PULSE used to start the watcher only when a per-game profile existed, so after a force-stop (or after
+    // granting Usage access from the banner) AutoTDP, the Custom fan and the overlay read "on" with nothing running.
+    private fun startsOnOpen(settings: AppSettings, usage: Boolean = true, perAppEnabled: Boolean = false, configs: Boolean = false) =
+        WatcherActivation.startsOnOpen(perAppEnabled, configs, settings, usage)
+
+    @Test
+    fun openingPulseStartsWhateverIsOn() {
+        assertTrue(startsOnOpen(nothing.copy(autoTdpDefaultEnabled = true)))
+        assertTrue(startsOnOpen(nothing.copy(managedFanMode = FanController.CUSTOM), usage = false))
+        assertTrue(startsOnOpen(nothing.copy(rgbMode = RgbMode.HEAT), usage = false))
+        assertTrue(startsOnOpen(nothing, perAppEnabled = true, configs = true))
+    }
+
+    @Test
+    fun openingPulseStartsNothingWhileItIsOffOrHasNoWork() {
+        assertFalse(startsOnOpen(nothing.copy(pulseEnabled = false, managedFanMode = FanController.CUSTOM)))
+        assertFalse(startsOnOpen(nothing.copy(pulseEnabled = false), perAppEnabled = true, configs = true))
+        assertFalse(startsOnOpen(nothing))
+        assertFalse(startsOnOpen(nothing.copy(autoTdpDefaultEnabled = true), usage = false))
+    }
 }

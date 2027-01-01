@@ -54,8 +54,8 @@ import com.kei.pulse.model.PowerTier
 import com.kei.pulse.model.ProfileStateResolver
 import com.kei.pulse.model.RgbMode
 import com.kei.pulse.model.TilePlan
+import com.kei.pulse.overlay.OverlayUnlock
 import com.kei.pulse.overlay.AutoTdpReadout
-import com.kei.pulse.overlay.ClusterReadout
 import com.kei.pulse.overlay.OverlayConfig
 import com.kei.pulse.overlay.OverlayStats
 import com.kei.pulse.overlay.PerformanceOverlay
@@ -79,7 +79,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.math.roundToInt
 
@@ -94,7 +93,7 @@ class ForegroundAppMonitorService : Service() {
     // The handler keeps one failed one-shot job from killing the process (see BackgroundErrors).
     private val serviceScope =
         CoroutineScope(SupervisorJob() + Dispatchers.IO + com.kei.pulse.data.BackgroundErrors.handler("PulseWatcher"))
-    private val transitionMutex = Mutex()
+    private val transitionMutex = com.kei.pulse.data.SessionLock.mutex // shared with the Tune page's mode picks
     private val container by lazy { AppContainer(this) }
     // The in-app settings read is resolved at call time (the service's contentResolver exists by then), and is
     // used only once the DirectReadGate has seen it match the root read (master plan 1.3).
@@ -164,8 +163,9 @@ class ForegroundAppMonitorService : Service() {
 
     /** The app-private dir the stock PServer root shell reads our script files from. Lazy: filesDir needs a context. */
     private val rootScriptsDir by lazy { java.io.File(filesDir, "root-scripts") }
-    // Dual-panel (Thor): count the game's own presents, not Screen-2's too (see FpsReader.buildLayerTimestatsScript).
-    private val fpsReader by lazy { FpsReader(this, gameLayerOnly = refreshRateController.isDualInternal) }
+    // A second screen (Thor, Duo Lite Plus): count the game's own presents, not the second screen's too
+    // (see FpsReader.buildLayerTimestatsScript).
+    private val fpsReader by lazy { FpsReader(this, gameLayerOnly = refreshRateController.hasSecondScreen) }
     private val overlay by lazy { PerformanceOverlay(this) }
     private val switchBanner by lazy { com.kei.pulse.overlay.SwitchBannerOverlay(this) }
     private val quickAccessLazy = lazy {
@@ -178,7 +178,12 @@ class ForegroundAppMonitorService : Service() {
                 container.repository.socModel(),
                 refreshRateController.effectivePanelRates(),
             ),
-        )
+        ).also { bar ->
+            // Opening the bar ends an overlay move: the move bar sits above it and would keep the controller.
+            bar.onOpened = { overlay.endMoving() }
+            // The bar always draws above the overlay (an overlay window added after it used to cover the open panel).
+            overlay.onWindowAdded = { bar.outrankedBy() }
+        }
     }
     private val quickAccess by quickAccessLazy
     private var qaFpsRefreshTick = 0
@@ -222,7 +227,9 @@ class ForegroundAppMonitorService : Service() {
         if (sweepRun != null) sweepAbortRequest = "quick-access"
         if (govRun != null) govAbortRequest = "quick-access"
         if (QuickAccessPerApp.isPerAppAction(action)) {
-            val settings = container.settingsStorage.settings.first()
+            val settings = QuickAccessScope.shown(
+                container.settingsStorage.settings.first(), container.perAppConfigStorage.switchedOff.first(),
+            )
             // SteamOS-style scope: "All games" routes the perf edit to the GLOBAL default instead of the
             // foreground game's per-app profile (pure decision in QuickAccessScope; the device apply reuses the
             // verified foreground/AutoTDP/tier paths).
@@ -281,6 +288,13 @@ class ForegroundAppMonitorService : Service() {
                 applyVolumePercent(action.percent)
                 return
             }
+            // Close the bar and hand the controller to the overlay's move bar.
+            QuickAccessAction.MoveOverlay -> {
+                com.kei.pulse.data.PulseLog.i("PulseQA", com.kei.pulse.overlay.QuickAccess.auditLabel(action))
+                quickAccess.close("move-overlay")
+                setOverlayLocked(false, "quick-access")
+                return
+            }
             else -> Unit
         }
         val store = container.settingsStorage
@@ -307,6 +321,11 @@ class ForegroundAppMonitorService : Service() {
             }
             is QuickAccessAction.SetOverlayScale ->
                 store.persistOverlayScale(action.preset, com.kei.pulse.model.OverlayScale.of(next, action.preset))
+            is QuickAccessAction.SetOverlayAnchor -> {
+                val group = com.kei.pulse.model.OverlayPlacement.groupOf(action.preset)
+                store.persistOverlaySpot(group, com.kei.pulse.model.OverlayPlacement.of(next, group))
+            }
+            QuickAccessAction.MoveOverlay -> Unit // handled above
             is QuickAccessAction.SetScope -> {
                 store.persistQuickAccessPerGameScope(next.quickAccessPerGameScope)
                 applyScopeCommit(action.perGame)
@@ -334,8 +353,11 @@ class ForegroundAppMonitorService : Service() {
         val next = QuickAccessScope.globalReduce(store.settings.first(), action)
         // (No optimistic updateSettings — the reactive settings feed reflects the persist within ms.)
         when (action) {
-            is QuickAccessAction.ToggleAutoTdp, is QuickAccessAction.SetStockMode -> {
-                store.persistAutoTdpDefaultEnabled(next.autoTdpDefaultEnabled)
+            is QuickAccessAction.ToggleAutoTdp, is QuickAccessAction.SetStockMode -> if (next.autoTdpDefaultEnabled) {
+                // The tile's path: it also lets go of the tier's caps, which used to stay on between games.
+                applyTileMode(TilePlan.Mode.AUTO_TDP)
+            } else {
+                store.persistAutoTdpDefaultEnabled(false)
                 // Reconcile the foreground game's AutoTDP bind state to the new default via the SAME path a
                 // foreground change uses (it owns its snapshot/restore). A per-app-bound game is a no-op.
                 (boundPackage ?: lastForeground)?.let { handleForegroundChange(it) }
@@ -408,13 +430,10 @@ class ForegroundAppMonitorService : Service() {
             }
             val policies = ensurePolicies()
             if (policies.isEmpty()) return
-            val values = com.kei.pulse.model.PowerTargetMath.capsForPercent(policies, percent, s.powerTargetCpuOnly)
-            container.repository.applyValues(
+            container.repository.applyPowerTarget(
                 policies = policies,
-                selectedValues = values,
-                isReset = percent >= 100,
-                appliedDisplayProfileId = ProfileStateResolver.MANUAL_PROFILE_ID,
-                persistAsCustom = true,
+                percent = percent,
+                cpuOnly = s.powerTargetCpuOnly,
                 // A Power Target edit is a Custom edit: the saved Custom lock/floor must survive it
                 // (GitHub #24 — the in-app slider and this bar both lost the GPU floor on every step).
                 floors = container.repository.customFloors(),
@@ -450,7 +469,18 @@ class ForegroundAppMonitorService : Service() {
      */
     private suspend fun applyScopeCommit(perGame: Boolean) {
         val pkg = boundPackage ?: lastForeground
-        val existing = pkg?.let { p -> container.perAppConfigStorage.configs.first().firstOrNull { it.packageName == p } }
+        val stored = pkg?.let { p -> container.perAppConfigStorage.configs.first().firstOrNull { it.packageName == p } }
+        val profilesOn = container.perAppConfigStorage.enabled.first()
+        if (perGame && stored != null && !profilesOn) {
+            // Its own profile is saved but the per-game switch is off: Per-Game turns the switch on and that profile is back.
+            container.perAppConfigStorage.persistEnabled(true)
+            quickAccess.updatePerApp(stored)
+            handleForegroundChange(stored.packageName, force = true)
+            com.kei.pulse.data.PulseLog.i("PulseQA", "ScopeCommit PER-GAME: per-game profiles on again, using ${stored.packageName}'s")
+            return
+        }
+        // A profile that isn't in force must not be deleted by a switch that says nothing about it.
+        val existing = stored.takeIf { profilesOn }
         val settings = container.settingsStorage.settings.first()
         when (val plan = QuickAccessScope.scopeCommitPlan(perGame, pkg, existing, settings)) {
             is QuickAccessScope.ScopeCommit.DeleteProfile -> {
@@ -552,17 +582,16 @@ class ForegroundAppMonitorService : Service() {
 
     /** Point the stored game-exit snapshot at AutoTDP's open clocks (see [PerAppRestoreState.retargetedToOpenClocks]). */
     private suspend fun retargetRestoreToOpenClocks() {
-        val store = container.perAppConfigStorage
-        val restore = store.restoreState.first() ?: return
-        store.persistRestoreState(restore.retargetedToOpenClocks(container.repository.openClocks()))
+        val moved = container.perAppConfigStorage.retargetRestore {
+            it.retargetedToOpenClocks(container.repository.openClocks(), container.repository.stockGovernor(it.governor))
+        }
+        if (!moved) return
         com.kei.pulse.data.PulseLog.i("PulseXition", "retarget pkg=${boundPackage ?: "-"} exit-tier=open-clocks")
     }
 
     /** Point the stored game-exit snapshot at [tier] (see [PerAppRestoreState.retargetedTo]). */
     private suspend fun retargetRestore(tier: PowerTier) {
-        val store = container.perAppConfigStorage
-        val restore = store.restoreState.first() ?: return
-        store.persistRestoreState(restore.retargetedTo(tier))
+        if (!container.perAppConfigStorage.retargetRestore { it.retargetedTo(tier) }) return
         com.kei.pulse.data.PulseLog.i("PulseXition", "retarget pkg=${boundPackage ?: "-"} exit-tier=${tier.label}")
     }
 
@@ -613,6 +642,7 @@ class ForegroundAppMonitorService : Service() {
                     // restores on exit; the AUTO_OFF binding keeps the game hands-off on future launches.
                     if (running) stopAutoTdp()
                     clearBoundReassert()
+                    applyStock(config.profileBinding)
                 }
                 running -> applyAutoTdpRegulation(pkg, config) // live AutoTDP value edit (fps / bias / park)
             }
@@ -644,7 +674,9 @@ class ForegroundAppMonitorService : Service() {
     private fun applyVolumePercent(percent: Int) {
         val am = getSystemService<AudioManager>() ?: return
         val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        if (max > 0) am.setStreamVolume(AudioManager.STREAM_MUSIC, percent.coerceIn(0, 100) * max / 100, 0)
+        if (max <= 0) return
+        val index = com.kei.pulse.model.VolumeSteps.toIndex(percent, max, am.getStreamVolume(AudioManager.STREAM_MUSIC))
+        am.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0)
     }
 
     /** Current screen brightness as 0..100 (manual value), for the System slider; null if unreadable. */
@@ -659,7 +691,7 @@ class ForegroundAppMonitorService : Service() {
     private fun readVolumePercent(): Int? {
         val am = getSystemService<AudioManager>() ?: return null
         val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        return if (max > 0) (am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / max).coerceIn(0, 100) else null
+        return if (max > 0) com.kei.pulse.model.VolumeSteps.toPercent(am.getStreamVolume(AudioManager.STREAM_MUSIC), max) else null
     }
 
     private fun ensureComboWatcher(settings: AppSettings, active: Boolean) {
@@ -702,7 +734,9 @@ class ForegroundAppMonitorService : Service() {
         }
         if (qaSettingsJob?.isActive == true) return
         qaSettingsJob = serviceScope.launch {
-            container.settingsStorage.settings.collect { quickAccess.updateSettings(it) }
+            kotlinx.coroutines.flow.combine(
+                container.settingsStorage.settings, container.perAppConfigStorage.switchedOff, QuickAccessScope::shown,
+            ).collect { quickAccess.updateSettings(it) }
         }
     }
 
@@ -805,11 +839,24 @@ class ForegroundAppMonitorService : Service() {
     private var sessionAccumulatedMs: Long = 0L
     private var sessionResumeAt: Long = 0L
     @Volatile private var overlayLocked = true
+    // When an unlock was asked for while the overlay was hidden (0 = none waiting): see OverlayUnlock.
+    @Volatile private var overlayUnlockWaitingSinceMs = 0L
+    // The app a move is happening over (the first app the unlocked overlay showed over); poll loop only.
+    private var overlayMovePkg: String? = null
+    // The pending save of a dragged overlay place (debounced: a drag reports every frame). Main thread.
+    private var overlayPlaceJob: kotlinx.coroutines.Job? = null
     /** The overlay config last handed to the live overlay (see OverlayConfigSync). Poll-loop only. */
     private var lastOverlayConfig: OverlayConfig? = null
     private var pollJob: Job? = null
+
+    /** The newest start request. The loop stops the service only if none came in since it decided to ([supervisedPollLoop]). */
+    @Volatile internal var latestStartId = 0
+        private set
+
+    /** [revertToStock] ran in this process and nothing put the picked mode back since. */
+    private var handedBackToStock = false
     private var lastForeground: String? = null
-    private var boundPackage: String? = null
+    @Volatile private var boundPackage: String? = null
     private var boundConfig: PerAppConfig? = null
     // Bug 9: the caps a non-AutoTDP per-app binding (saved Custom profile / power tier) actually wrote, held by
     // re-asserting them ~every 2s so the vendor game-boost daemon can't stomp them back up (AutoTDP already
@@ -818,10 +865,10 @@ class ForegroundAppMonitorService : Service() {
     @Volatile private var boundReassertFreqs: Map<Int, Int> = emptyMap()
     /** The GPU floor the bound binding's apply left pinned — re-asserted WITH the caps (see [reassertBoundCaps]). */
     @Volatile private var boundReassertGpuPin: com.kei.pulse.model.FloorPlan.GpuPin = com.kei.pulse.model.FloorPlan.GpuPin.None
+    @Volatile private var boundCpuFloorRaised = false // the bound mode raised a CPU floor (see [clearBoundReassert])
     private var boundReassertTick = 0
     // Vendor QS-tile coexistence: armed when the managed fan changes, so the override notice fires once per value.
-    @Volatile private var fanOverrideNotified = false
-    @Volatile private var lastManagedFan: Int? = null
+    private var fanReapplyNotice = com.kei.pulse.model.FanReapplyNotice()
     // FanArbiter release latch: PULSE normalizes the fan ONCE on a managed→unmanaged edge, then goes hands-off.
     // Starts TRUE (= never-managed) so a fan PULSE wasn't managing is never touched — a user's deliberate system
     // tile choice, or a vendor whose boot default isn't Smart, must not be "corrected" at service start.
@@ -841,6 +888,7 @@ class ForegroundAppMonitorService : Service() {
     private var candidateConfirmCount = 0
     // Current foreground package, used to drive a standalone overlay (no per-app binding).
     private var overlayForeground: String? = null
+    private var foregroundLooks = ForegroundLooks()
 
     // ── AutoTDP: dynamic CPU→GPU clock trimming that holds the game's refresh-rate FPS ──
     /**
@@ -1183,6 +1231,140 @@ class ForegroundAppMonitorService : Service() {
                 "PulseReassert",
                 "governor held: ${moved.entries.joinToString(",") { "${it.key}:${it.value}" }} -> $want (n=$governorHolds)",
             )
+        }
+    }
+
+    // AYANEO only: WALT between games while PULSE is on ([com.kei.pulse.model.DeviceProfile.waltBetweenGames]).
+    private val waltBetweenGames: Boolean by lazy {
+        DeviceProfiles.forSoc(container.repository.socModel()).waltBetweenGames
+    }
+    private var kernelGovernors: List<String> = emptyList() // read once
+    private var waltPuts = 0
+    private var stockGovernorPuts = 0
+
+    /**
+     * The app in front when this watcher started, looked up once: the poll sees only the last 10 s, so after a restart in the
+     * middle of a game (Android closed PULSE for memory) nothing is known until the user switches. Null = not looked up.
+     */
+    private var foregroundAtStart: String? = null
+
+    /** A CPU cluster runs PULSE's walt right now — what closing PULSE has to undo on that device. */
+    @Volatile private var waltLive = false
+
+    /** What [governorOnClose] answered, for the state it was read in (it costs one root read). */
+    private var closingGovernor: Pair<String, String?>? = null
+
+    /** Each cluster's governor, read by the app itself (no root); null = offline or unreadable. */
+    private fun liveGovernors(cpu: List<CpuPolicyInfo>): Map<CpuPolicyInfo, String?> = cpu.associateWith { p ->
+        runCatching { java.io.File("${p.policyPath}/scaling_governor").readText().trim() }.getOrNull()
+    }
+
+    /**
+     * Every awake tick: swap the vendor mode's schedutil for walt while no game is bound (a bound game, tuned or "Stock",
+     * and the dev A/B runs own the governor themselves). A Stock game not taken over yet gets the vendor's governor back
+     * instead. The reads are the app's own; a root call only when it writes.
+     */
+    private suspend fun keepWaltBetweenGames() {
+        if (!waltBetweenGames || !container.repository.isRootAvailable) return
+        val cpu = ensurePolicies().filterNot { it.isGpu }
+        val live = liveGovernors(cpu)
+        waltLive = live.values.any { it == com.kei.pulse.model.GovernorHold.WALT }
+        if (boundPackage != null || sessionGovernor != null) return
+        if (abRun != null || govRun != null || sweepRun != null) return
+        val inFront = lastForeground
+            ?: foregroundAtStart
+            ?: currentForegroundPackage(ForegroundLooks.LONGEST_MS).orEmpty().also { foregroundAtStart = it }
+        if (com.kei.pulse.model.StockBinding.inFront(inFront, container.perAppConfigStorage.activeConfigs.first())) {
+            if (waltLive) {
+                container.repository.applyStockGovernor()
+                stockGovernorPuts++
+                if (com.kei.pulse.model.GovernorHold.shouldLog(stockGovernorPuts)) {
+                    com.kei.pulse.data.PulseLog.i(
+                        "PulseReassert",
+                        "Stock game $inFront: walt -> the vendor's own governor (n=$stockGovernorPuts)",
+                    )
+                }
+            }
+            return
+        }
+        if (kernelGovernors.isEmpty()) {
+            kernelGovernors = cpu.firstOrNull()?.let { governorController.availableGovernors(it) }.orEmpty()
+        }
+        val swap = live.filter { (_, gov) -> com.kei.pulse.model.GovernorHold.betweenGames(gov, kernelGovernors) != gov }
+        if (swap.isEmpty()) return
+        governorController.setGovernorRaw(swap.keys.toList(), com.kei.pulse.model.GovernorHold.WALT)
+        waltLive = true
+        waltPuts++
+        if (com.kei.pulse.model.GovernorHold.shouldLog(waltPuts)) {
+            com.kei.pulse.data.PulseLog.i(
+                "PulseReassert",
+                "between games: ${swap.entries.joinToString(",") { "${it.key.id}:${it.value}" }} -> walt (n=$waltPuts)",
+            )
+        }
+    }
+
+    /**
+     * The governor the device goes back to if PULSE dies now: the vendor's current mode's, while PULSE's walt is on. Null =
+     * nothing to undo. Read again when a session starts or ends, or the mode button moved the governor.
+     */
+    private suspend fun governorOnClose(): String? {
+        if (!waltBetweenGames || !waltLive) {
+            closingGovernor = null // walt is gone (Eco, Max, a Stock game): the vendor's mode may differ when it is back
+            return null
+        }
+        val state = "$autoTdpPackage/$governorHolds/$waltPuts"
+        closingGovernor?.takeIf { it.first == state }?.let { return it.second }
+        val own = container.repository.stockGovernor()?.takeUnless { it == com.kei.pulse.model.GovernorHold.WALT }
+        closingGovernor = state to own
+        return own
+    }
+
+    // AYANEO's stuck Qualcomm CPU floor ([com.kei.pulse.model.StuckFloor]) — that device row only.
+    private val clearsStuckVendorFloor: Boolean by lazy {
+        DeviceProfiles.forSoc(container.repository.socModel()).clearsStuckVendorFloor
+    }
+    private var stuckFloorTick = 0
+    private var stuckFloorStreak = 0
+    private var stuckFloorRestarted = false
+    private var stuckFloorLimitLogged = false
+
+    /**
+     * Every [com.kei.pulse.model.StuckFloor.CHECK_EVERY_TICKS] awake ticks: read Qualcomm's CPU floor and, once it has held
+     * at the top for 10 s with the maximum open (the display service's leaked request), restart the perf2 HAL — at most
+     * [com.kei.pulse.model.StuckFloor.MAX_RESTARTS_PER_BOOT] times per boot, counted across process restarts. One short
+     * root read per check; nothing at all on any other device.
+     */
+    private suspend fun clearStuckVendorFloor() {
+        if (!clearsStuckVendorFloor || stuckFloorTick++ % com.kei.pulse.model.StuckFloor.CHECK_EVERY_TICKS != 0) return
+        if (!container.repository.isRootAvailable) return
+        val reply = com.kei.pulse.root.RootSupport.runRootCommand(com.kei.pulse.model.StuckFloor.READ_COMMAND)
+        val (min, max) = com.kei.pulse.model.StuckFloor.parseReply(reply) ?: return
+        val stuck = com.kei.pulse.model.StuckFloor.isStuck(min, max, ensurePolicies())
+        if (stuckFloorRestarted) {
+            stuckFloorRestarted = false
+            com.kei.pulse.data.PulseLog.i(
+                "PulseFloor",
+                if (stuck) "AYANEO CPU floor still at the top after the perf service restart" else "AYANEO CPU floor cleared",
+            )
+        }
+        val prefs = getSharedPreferences(STUCK_FLOOR_PREFS, MODE_PRIVATE)
+        val boot = currentBootCount()
+        val storedBoot = prefs.getInt(KEY_FLOOR_BOOT, -1).takeIf { it >= 0 }
+        val done = com.kei.pulse.model.StuckFloor.restartsThisBoot(storedBoot, prefs.getInt(KEY_FLOOR_RESTARTS, 0), boot)
+        val step = com.kei.pulse.model.StuckFloor.step(stuckFloorStreak, stuck, done)
+        stuckFloorStreak = step.streak
+        if (step.restart) {
+            val ok = com.kei.pulse.root.RootSupport.runRootCommandResult(com.kei.pulse.model.StuckFloor.RESTART_COMMAND).isSuccess
+            prefs.edit().putInt(KEY_FLOOR_BOOT, boot ?: -1).putInt(KEY_FLOOR_RESTARTS, done + 1).apply()
+            stuckFloorRestarted = true
+            com.kei.pulse.data.PulseLog.i(
+                "PulseFloor",
+                "AYANEO CPU floor held at the top for 10 s (main ${min[0]} prime ${min.maxByOrNull { it.key }?.value} kHz): " +
+                    "restarted Qualcomm's perf service (${done + 1}/${com.kei.pulse.model.StuckFloor.MAX_RESTARTS_PER_BOOT}) ok=$ok",
+            )
+        } else if (stuck && done >= com.kei.pulse.model.StuckFloor.MAX_RESTARTS_PER_BOOT && !stuckFloorLimitLogged) {
+            stuckFloorLimitLogged = true
+            com.kei.pulse.data.PulseLog.w("PulseFloor", "AYANEO CPU floor stuck again; no more restarts this boot")
         }
     }
 
@@ -1603,15 +1785,10 @@ class ForegroundAppMonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // First, for EVERY start: Android only stops the service for the newest id it handed out.
+        latestStartId = startId
         if (intent?.action == ACTION_TOGGLE_OVERLAY_LOCK) {
-            serviceScope.launch {
-                overlayLocked = !overlayLocked
-                val settings = container.settingsStorage.settings.first()
-                overlay.setConfig(OverlayConfig.fromSettings(settings, overlayLocked))
-                updateNotification(
-                    if (overlayLocked) "Overlay locked" else "Overlay unlocked — drag to reposition",
-                )
-            }
+            serviceScope.launch { setOverlayLocked(!overlayLocked, "notification") }
             return START_STICKY
         }
         if (pollJob?.isActive != true) {
@@ -1625,6 +1802,7 @@ class ForegroundAppMonitorService : Service() {
     override fun onDestroy() {
         if (live?.get() === this) live = null
         runCatching { switchBanner.dismiss() }
+        overlayUnlockedState.value = false
         overlay.hide()
         quickAccess.hide()
         comboJob?.cancel()
@@ -1637,21 +1815,30 @@ class ForegroundAppMonitorService : Service() {
         //     vendor thermal regulation;
         //  3. clear PULSE's fps caps (C3 — they used to outlive the service until its NEXT start's sweep, which
         //     never comes if the user turned off what needed the watcher);
-        //  4. only THEN stand the deadman down, and only if the fan hand-back was confirmed. If it wasn't — or
-        //     the process dies before this thread finishes — the watchdog stays armed and finishes the job.
+        //  4. AYANEO: its own mode's governor in place of PULSE's walt;
+        //  5. only THEN stand the deadman down, and only if the fan and governor hand-backs were confirmed. If they
+        //     weren't — or the process dies before this thread finishes — the watchdog stays armed and finishes the job.
         val parkedCores = if (autoTune.isPrimeParked) primeCoresOf(overlayPolicies) else emptyList()
         val fanToRelease = customFanRunning || fanReleasePending
         val cappedPackages = CapLedger.recorded(this)
+        val governorToRelease = waltBetweenGames && waltLive
         Thread {
             if (parkedCores.isNotEmpty()) runCatching { AutoTuneController.setCoresOnlineToDevice(parkedCores, true) }
             // The fan agent stops before the Smart hand-back, so it can never re-pin the duty after it (1.4).
             if (fanToRelease) runCatching { fanAgent.stop("service stopped") }
             val fanHandedBack = !fanToRelease || runCatching { fanController.setMode(FanController.SMART) }.getOrDefault(false)
             cappedPackages.forEach { pkg -> runCatching { clearCapFor(pkg) } }
-            if (fanHandedBack) {
+            val governorHandedBack = !governorToRelease || runCatching {
+                kotlinx.coroutines.runBlocking { container.repository.applyStockGovernor() }
+                com.kei.pulse.model.GovernorHold.handedBack(liveGovernors(overlayPolicies.filterNot { it.isGpu }).values)
+            }.getOrDefault(false)
+            if (fanHandedBack && governorHandedBack) {
                 runCatching { deadman.disarm("service stopped") }
             } else {
-                com.kei.pulse.data.PulseLog.w("PulseDeadman", "service stopped with the fan hand-back unconfirmed — watchdog left armed")
+                com.kei.pulse.data.PulseLog.w(
+                    "PulseDeadman",
+                    "service stopped with a hand-back unconfirmed (fan=$fanHandedBack governor=$governorHandedBack) — watchdog left armed",
+                )
             }
         }.start()
         runCatching { getSystemService<android.os.PowerManager>()?.removeThermalStatusListener(thermalStatusListener) }
@@ -1663,6 +1850,9 @@ class ForegroundAppMonitorService : Service() {
         serviceScope.cancel()
         super.onDestroy()
     }
+
+    /** The per-game switch as the last tick saw it (null = no tick yet). */
+    private var lastPerAppEnabled: Boolean? = null
 
     /** Process-local latch for [maybeMigrateDualRefreshGlobals] — steady-state cost = one boolean per tick. */
     private var dualRefreshMigrationChecked = false
@@ -1693,7 +1883,10 @@ class ForegroundAppMonitorService : Service() {
      * startup (the master-switch check, crash-recovery re-bind or restore) and the gate reads around the
      * tick are not — and before this, a throw there ended the watcher for good: fan, RGB, AutoTDP and the
      * OSD all stopped while the service (and its notification) stayed up, until something re-started it.
-     * A normal return (master switch off → stopSelf) ends it. Backs off so a deterministic failure can't spin.
+     * A normal return (master switch off, or nothing left to do) stops the service, UNLESS a start came in meanwhile:
+     * turning PULSE off and on again within a few seconds landed the start in the middle of the hand-back, where it was
+     * ignored, and PULSE then read "on" with nothing running until the next start (2026-12-21 review).
+     * Backs off so a deterministic failure can't spin.
      */
     private suspend fun supervisedPollLoop() {
         var failures = 0
@@ -1701,8 +1894,15 @@ class ForegroundAppMonitorService : Service() {
         while (serviceScope.isActive) {
             val startedAt = android.os.SystemClock.elapsedRealtime()
             try {
-                pollLoop(isRestart = restarted)
-                return
+                val seen = pollLoop(isRestart = restarted)
+                if (stopSelfResult(seen)) return
+                com.kei.pulse.data.PulseLog.i("PulseWatcher", "started again while stopping — staying up")
+                restarted = true
+                lastForeground = null // the game in front, if any, binds again
+                foregroundAtStart = null
+                foregroundLooks = ForegroundLooks() // it may have been in front since before the hand-back
+                reapplyModeAfterHandBack()
+                delay(POLL_INTERVAL_MS) // never a tight loop, whatever refuses the stop
             } catch (c: kotlinx.coroutines.CancellationException) {
                 throw c
             } catch (t: Throwable) {
@@ -1723,8 +1923,11 @@ class ForegroundAppMonitorService : Service() {
      * FRESH process — must not run. It would treat a game bound by the global AutoTDP default (no per-app
      * config) as stale and restore the pre-game snapshot mid-game, and the loop would never re-bind it
      * (lastForeground is unchanged), so leaving the game would no longer restore anything.
+     *
+     * Returns the newest start request it had seen when it decided to stop.
      */
-    private suspend fun pollLoop(isRestart: Boolean = false) {
+    private suspend fun pollLoop(isRestart: Boolean = false): Int {
+        var seen = latestStartId // before the settings are read: a later start must not be lost
         // Master switch OFF: hand every control back to manufacturer stock — ONCE per OFF period — and don't
         // run at all. A start while PULSE is already off (opening the app, a reboot, an update, an RGB pick)
         // must leave the device alone: re-reverting forced the fan to Smart over the user's own vendor-tile
@@ -1736,8 +1939,7 @@ class ForegroundAppMonitorService : Service() {
             } else {
                 com.kei.pulse.data.PulseLog.d("PulseXition", "master off — already handed back; leaving the device alone")
             }
-            stopSelf()
-            return
+            return seen
         }
         // Anti-stranding net: a hard process death can't run onDestroy, so a game parked at kill time
         // would leave the prime cores offline until reboot. On every fresh service start, hand the managed
@@ -1782,13 +1984,13 @@ class ForegroundAppMonitorService : Service() {
         }
         if (!isRestart && container.perAppConfigStorage.restoreState.first() != null) {
             // The previous process died with a game bound (on the RP6 a heavy Winlator game LMK-kills PULSE —
-            // the common case). C2, 2026-11-14 audit: the 10 s window the poll loop uses reads NULL during
+            // the common case). C2, 2026-11-14 audit: the 10 s the poll loop usually looks back reads NULL during
             // steady play, so recovery took a game still in front for "left", restored the pre-game state
             // MID-GAME and never re-bound it; and only AutoTDP bindings were resumed at all. Look back far
             // enough to see the app actually in front, and resume every binding kind the bind path would.
-            val foreground = currentForegroundPackage(RECOVERY_EVENT_WINDOW_MS)?.takeUnless { isNeutralForeground(it) }
+            val foreground = currentForegroundPackage(ForegroundLooks.LONGEST_MS)?.takeUnless { isNeutralForeground(it) }
             val cfg = foreground?.let { fg ->
-                container.perAppConfigStorage.configs.first().firstOrNull { it.packageName == fg }
+                container.perAppConfigStorage.activeConfigs.first().firstOrNull { it.packageName == fg }
             }
             transitionMutex.withLock {
                 if (foreground != null && bindEngages(foreground, cfg)) {
@@ -1799,18 +2001,18 @@ class ForegroundAppMonitorService : Service() {
             }
         }
         while (serviceScope.isActive) {
+            seen = latestStartId
             val perAppEnabled = container.perAppConfigStorage.enabled.first()
-            // Any saved per-app binding keeps the watcher alive so it ALWAYS engages and overrides the
-            // global mode — a binding must never sit inert behind the master toggle ("per-app comes first").
-            val hasPerAppConfigs = container.perAppConfigStorage.configs.first().isNotEmpty()
+            // A saved per-app binding keeps the watcher alive so it engages and overrides the global mode, unless the
+            // user turned "Use per-game profiles" off: then none of them applies (activeConfigs).
+            val hasPerAppConfigs = container.perAppConfigStorage.activeConfigs.first().isNotEmpty()
             val settings = container.settingsStorage.settings.first()
             if (!settings.pulseEnabled) {
                 // Master flipped OFF mid-run — revert to stock and stop the service.
                 abAbort("master-off")
                 transitionMutex.withLock { revertToStock() }
                 container.settingsStorage.persistStockHandBackDone()
-                stopSelf()
-                return
+                return seen
             }
             // Keep the watcher alive only while it has work it can actually do. Global Fan/RGB need no
             // permission (they never read the foreground); per-app/AutoTDP/OSD need Usage Access. Gating the
@@ -1828,8 +2030,7 @@ class ForegroundAppMonitorService : Service() {
                     runCatching { rgbController.off() }
                     rgbOn = false
                 }
-                stopSelf()
-                return
+                return seen
             }
             // TOTAL sleep (the 1.19.6 battery fix): while the screen is off this loop does ABSOLUTELY nothing
             // per tick — no UsageStats query, no fan math, no temp reads, no RGB writes, no cap re-asserts.
@@ -1859,11 +2060,23 @@ class ForegroundAppMonitorService : Service() {
             }
             screenWasOn = screenOn
             if (SleepGate.tickWork(screenOn) == SleepGate.TickWork.SKIP) {
+                foregroundLooks.screenOff(System.currentTimeMillis())
                 delay(POLL_INTERVAL_MS)
                 continue
             }
             maybeMigrateDualRefreshGlobals(settings)
-            val foreground = currentForegroundPackage()
+            // "Use per-game profiles" flipped with a game still bound (the Thor, PULSE on the second screen): bind it
+            // again if that changes whether it has a profile. Otherwise nothing is bound while Settings is open.
+            if (perAppEnabled != lastPerAppEnabled) {
+                val known = lastPerAppEnabled != null
+                lastPerAppEnabled = perAppEnabled
+                val pkg = boundPackage
+                if (known && pkg != null) {
+                    val hasProfile = container.perAppConfigStorage.activeConfigs.first().any { it.packageName == pkg }
+                    if (hasProfile != (boundConfig != null)) handleForegroundChange(pkg, force = true)
+                }
+            }
+            val foreground = currentForegroundPackage(foregroundLooks.windowMs(System.currentTimeMillis()))
             overlayForeground = foreground
             if (foreground != null && foreground != lastForeground) {
                 // Debounce: a game's foreground package can flap with overlays/splash activities,
@@ -1899,7 +2112,9 @@ class ForegroundAppMonitorService : Service() {
                 whenNoTransition { reassertBoundCaps() } // Bug 9: hold a Custom/tier binding's caps against the vendor game-boost daemon
                 retryPendingRestore() // a game-exit restore that hit a broken root channel (C1)
                 updateRgb(settings)
+                whenNoTransition { keepWaltBetweenGames() } // AYANEO only
                 updateDeadman()
+                whenNoTransition { clearStuckVendorFloor() } // AYANEO only: the display service's stuck CPU floor
             } catch (c: kotlinx.coroutines.CancellationException) {
                 throw c // never swallow cancellation — serviceScope.cancel() must still stop the loop
             } catch (t: Throwable) {
@@ -1916,6 +2131,21 @@ class ForegroundAppMonitorService : Service() {
             if (settings.detailedLoggingEnabled && logMirrorTick++ % 30 == 0) mirrorDetailedLogs()
             delay(POLL_INTERVAL_MS)
         }
+        return seen
+    }
+
+    /**
+     * PULSE was switched on again while the hand-back to stock was still running: the app applies the picked mode on that
+     * switch, and the hand-back may have written over it. Apply it again, and switch the joystick lights back on.
+     */
+    private suspend fun reapplyModeAfterHandBack() {
+        if (!handedBackToStock) return
+        val settings = container.settingsStorage.settings.first()
+        if (!settings.pulseEnabled) return
+        handedBackToStock = false
+        val tier = PowerTier.entries.firstOrNull { it.label == settings.activeTierLabel }
+        if (!settings.autoTdpDefaultEnabled && tier != null) transitionMutex.withLock { applyAmbientTier(tier) }
+        if (settings.rgbMode != RgbMode.OFF) runCatching { rgbController.switchLightsOnForPick() }
     }
 
     /**
@@ -1959,6 +2189,18 @@ class ForegroundAppMonitorService : Service() {
             )
             logOsdEdge(osdDecision, osdTarget)
             val overlayShouldShow = osdDecision.show
+            // A move ends when the overlay starts showing over a different app (the move bar would keep its controller).
+            if (overlayLocked) {
+                overlayMovePkg = null
+            } else if (overlayShouldShow) {
+                if (OverlayUnlock.moveTargetChanged(overlayMovePkg, osdTarget)) {
+                    com.kei.pulse.data.PulseLog.i("PulseOverlay", "move: ended (app changed: $overlayMovePkg -> $osdTarget)")
+                    overlayMovePkg = null
+                    overlay.endMoving()
+                } else if (overlayMovePkg == null) {
+                    overlayMovePkg = osdTarget
+                }
+            }
             val autoActive = autoTdpPackage != null
             // Quick Access Bar (experimental): same foreground/permission gating as the OSD, its own toggle.
             val qaForegroundNeutral = osdTarget == null || isNeutralForeground(osdTarget) || neutralForeground
@@ -2013,7 +2255,27 @@ class ForegroundAppMonitorService : Service() {
             val fps = fpsReader.read(osdTarget, jankMs, sensorTarget)
                 .takeUnless { tilePanel.active(android.os.SystemClock.elapsedRealtime()) }
             abSample(fps, telemetry)
-            val auto = if (autoActive) buildAutoReadout(policies, telemetry) else null
+            // Display only (AutoTDP never reads it): the fps the game runs at while it does not hold the picked target.
+            val holdApplies = autoActive && osdTarget != null && com.kei.pulse.model.FpsHoldWatch.speaksFor(
+                osdTarget,
+                isHome = osdTarget in homePackages(),
+                gameId = sessionGameId,
+                isGame = isGameCategory(osdTarget),
+                hasProfile = boundConfig?.packageName == osdTarget,
+            )
+            val runsAt = fpsHold.sample(
+                if (holdApplies) autoTune.targetFps else 0,
+                fps?.takeUnless { it.isHeld }?.fps,
+                game = osdTarget,
+                barOpen = quickAccess.isOpen,
+            )
+            if ((runsAt != null) != fpsHoldLogged) {
+                fpsHoldLogged = runsAt != null
+                if (runsAt != null) {
+                    com.kei.pulse.data.PulseLog.w("PulseFrameCap", "target ${autoTune.targetFps} not holding: $osdTarget runs at $runsAt")
+                }
+            }
+            val auto = if (autoActive) buildAutoReadout(policies, telemetry, runsAt) else null
             // Keep the HUD/QA profile banner live: the bound mode can change mid-session (a Quick Access preset
             // switch, an AutoTDP stop) WITHOUT re-showing the overlay, so recompute the label every tick instead
             // of only in showOverlay — otherwise the HUD shows a stale profile (Bug 3). Cheap for AutoTDP/tier
@@ -2042,7 +2304,8 @@ class ForegroundAppMonitorService : Service() {
             val showHandle = settings.quickAccessShowHandle || settings.quickAccessCombo.isNullOrBlank()
             when {
                 quickAccessShouldShow && !quickAccess.isShowing -> {
-                    quickAccess.show(settings, quickAccessActions)
+                    val switchedOff = container.perAppConfigStorage.switchedOff.first()
+                    quickAccess.show(QuickAccessScope.shown(settings, switchedOff), quickAccessActions)
                     quickAccess.updateShowHandle(showHandle)
                     quickAccess.updatePerApp(boundConfig)
                     stats?.let { quickAccess.update(it) }
@@ -2112,7 +2375,6 @@ class ForegroundAppMonitorService : Service() {
             com.kei.pulse.data.PulseLog.w("PulseFan", "no temperature for $fanTempMissingTicks ticks — handing the fan to vendor Smart")
             fanTempMissingTicks = 0
             stopCustomFan(restoreVendor = true)
-            lastManagedFan = FanController.SMART
             return true
         }
         fanTempMissingTicks = 0
@@ -2168,7 +2430,6 @@ class ForegroundAppMonitorService : Service() {
                     // restore Smart so the fan is quiet and vendor-regulated.
                     serviceScope.launch(Dispatchers.IO) { fanController.setMode(FanController.SMART) }
                 }
-                lastManagedFan = FanController.SMART
                 // Per-tick steady-state → logcat only (the durable file gets fan STATE via PulseSnap and fan
                 // DECISIONS via the deduped arbiter line below; this would otherwise flood the black box).
                 android.util.Log.d("PulseFan", "CUSTOM idle → vendor Smart (target=$targetPercent floor=${FanCurve.MIN_PERCENT} temp=${sm.roundToInt()} idle=${customFanGate.idleTicks})")
@@ -2197,7 +2458,6 @@ class ForegroundAppMonitorService : Service() {
         }
         customFanRunning = true
         ensureFanReassertLoop()
-        lastManagedFan = FanController.CUSTOM
         android.util.Log.d("PulseFan", "CUSTOM fan running (autoTdp=${autoTdpPackage != null} smart=${settings.fanSmartEnabled} temp=${sm.roundToInt()} applied=${fanCurveController.appliedPercent}% target=$targetPercent)")
         return true
     }
@@ -2229,6 +2489,10 @@ class ForegroundAppMonitorService : Service() {
             releaseMode = DeviceProfiles.forSoc(container.repository.socModel()).fanReleaseMode,
             readLiveMode = { fanController.readMode() },
         )
+        val fanChangedElsewhere = fanReapplyNotice.onTick(
+            want = if (autoActive) managedFan else boundFan ?: managedFan,
+            reapplied = action is FanAction.SetVendorMode,
+        )
         fanLog("arbiter=$action auto=$autoActive bound=$boundFan managed=${settings.managedFanMode} latched=$fanReleasedToVendor")
         when (action) {
             is FanAction.RunCustomLoop -> {
@@ -2241,11 +2505,9 @@ class ForegroundAppMonitorService : Service() {
             }
             is FanAction.SetVendorMode -> {
                 stopCustomFan()
-                if (action.mode != lastManagedFan) { lastManagedFan = action.mode; fanOverrideNotified = false } // re-arm on change
                 com.kei.pulse.data.PulseLog.d("PulseFan", "fan_mode drifted, want=${action.mode} — re-applying")
                 fanController.setMode(action.mode)
-                if (!fanOverrideNotified && container.perAppConfigStorage.switchNotices.first()) {
-                    fanOverrideNotified = true
+                if (fanChangedElsewhere && container.perAppConfigStorage.switchNotices.first()) {
                     announce(com.kei.pulse.model.SwitchBanner.fanReapplied(FanController.labelFor(action.mode)))
                 }
             }
@@ -2253,7 +2515,6 @@ class ForegroundAppMonitorService : Service() {
                 // Managed→unmanaged edge with the fan left on a PULSE-managed mode (or Custom's manual
                 // passthrough): hand it to the device's release mode ONCE, then stay hands-off (latch).
                 stopCustomFan()
-                lastManagedFan = null
                 fanReleasedToVendor = true
                 com.kei.pulse.data.PulseLog.d("PulseFan", "release edge — normalizing fan to ${FanController.labelFor(action.mode)}")
                 fanController.setMode(action.mode)
@@ -2265,7 +2526,6 @@ class ForegroundAppMonitorService : Service() {
                 // (never stranded in manual passthrough with no vendor thermal regulation).
                 if (!autoActive && boundFan == null && settings.managedFanMode == null) {
                     stopCustomFan(restoreVendor = true)
-                    lastManagedFan = null
                     fanReleasedToVendor = true
                 } else {
                     // A Custom loop that is no longer wanted must never leave the fan in manual passthrough with
@@ -2327,6 +2587,8 @@ class ForegroundAppMonitorService : Service() {
             guardedOneShot("rgb dark") { if (settings.rgbMode != RgbMode.OFF) rgbController.setColor(0, 0, 0) } // self-gated
             val autoPaused = autoTdpPackage != null
             guardedOneShot("autotdp pause") { if (autoPaused) autoTune.pauseForScreenOff(ensurePolicies()) }
+            // Moving ends with the screen: its bar would still hold the game's controller after the wake.
+            guardedOneShot("overlay move end") { overlay.endMoving() }
             guardedOneShot("combo disarm") { ensureComboWatcher(settings, active = false) }
             guardedOneShot("a/b abort") { abAbort("screen-off") }
             // The hand-back above is a fan_mode write, and the vendor powers the fan on for ANY mode write — if
@@ -2533,6 +2795,11 @@ class ForegroundAppMonitorService : Service() {
         return ok
     }
 
+    private suspend fun holdCapsOf(config: PerAppConfig) {
+        // Stock holds nothing: a limit read there is the maker's own (AYANEO's Eco), and its button must stay able to change it.
+        if (!com.kei.pulse.model.StockBinding.isStock(config.profileBinding)) captureBoundReassertCaps()
+    }
+
     /**
      * Bug 9: a per-app Custom-profile or power-tier binding applies its CPU/GPU caps once on entry, but the
      * vendor game-boost daemon re-pins `scaling_max`/`max_pwrlevel` as root mid-game — so the cap silently stops
@@ -2542,7 +2809,7 @@ class ForegroundAppMonitorService : Service() {
     private suspend fun captureBoundReassertCaps() {
         val policies = ensurePolicies()
         // a hot chip reads its thermal limit here: hold the cap the apply wrote, never the throttle (SnapshotCaps)
-        val applied = container.repository.readAppliedValues().also { logThrottleRaise("hold capture: a CPU cap read under a heat throttle, holding the applied cap", it) }.values
+        val applied = container.repository.readAppliedValues().also { logThrottleRaise("hold capture: a limit read below PULSE's (heat, or the maker's mode), holding PULSE's", it) }.values
         // Hold only the clocks the binding actually capped (below their top OPP); skip anything left at max so we
         // never needlessly lock/lower an uncapped cluster (esp. the prime, whose min we only touch when capped).
         boundReassertFreqs = applied.filter { (id, freq) ->
@@ -2554,6 +2821,7 @@ class ForegroundAppMonitorService : Service() {
         // binding owns. Without it the re-assert below widened min_pwrlevel two seconds into every Custom
         // session with a capped GPU — GitHub #24's "the floor is 13 after launch".
         boundReassertGpuPin = container.repository.lastGpuPin
+        boundCpuFloorRaised = boundCpuFloorRaised || container.repository.lastCpuFloorRaised // a live edit doesn't raise it again
         if (boundReassertFreqs.isNotEmpty()) {
             com.kei.pulse.data.PulseLog.d(
                 "PulseReassert",
@@ -2572,8 +2840,11 @@ class ForegroundAppMonitorService : Service() {
 
     /** Stop holding a binding's caps and hand its locks (incl. the prime `scaling_min`) back to stock (`644`). */
     private suspend fun clearBoundReassert() {
+        // A binding with only a GPU lock or a floor holds no capped clock, and those used to stay behind.
+        val owed = com.kei.pulse.model.FloorPlan.releaseOwed(boundReassertFreqs, boundReassertGpuPin, boundCpuFloorRaised)
         boundReassertGpuPin = com.kei.pulse.model.FloorPlan.GpuPin.None
-        if (boundReassertFreqs.isEmpty()) return
+        boundCpuFloorRaised = false
+        if (!owed) return
         boundReassertFreqs = emptyMap()
         AutoTuneController.releaseCapsToDevice(ensurePolicies())
     }
@@ -2643,6 +2914,7 @@ class ForegroundAppMonitorService : Service() {
             customFanRunning = customFanRunning || fanReleasePending,
             parkedCores = if (autoTune.isPrimeParked) primeCoresOf(ensurePolicies()) else emptyList(),
             cappedPackages = CapLedger.recorded(this),
+            vendorGovernor = governorOnClose(),
         )
         val releaseMode = DeviceProfiles.forSoc(container.repository.socModel()).fanReleaseMode
         val fired = deadman.update(held) {
@@ -2742,7 +3014,34 @@ class ForegroundAppMonitorService : Service() {
         return cpu.maxByOrNull { it.selectableMaxFreq }?.cpuIds?.filter { it != 0 }.orEmpty()
     }
 
+    /**
+     * Lock or unlock (move) the overlay from outside it: the notification, Settings or Quick Access. A showing overlay
+     * changes at once; a hidden one is unlocked when it next shows (Move overlay pressed in PULSE's own Settings).
+     */
+    private suspend fun setOverlayLocked(locked: Boolean, why: String, forNextShow: Boolean = false) {
+        overlayLocked = locked
+        overlayUnlockedState.value = !locked
+        overlayUnlockWaitingSinceMs =
+            OverlayUnlock.waitingSince(locked, forNextShow, overlay.isShowing, android.os.SystemClock.elapsedRealtime())
+        val settings = container.settingsStorage.settings.first()
+        val cfg = OverlayConfig.fromSettings(settings, locked)
+        lastOverlayConfig = cfg
+        overlay.setConfig(cfg)
+        com.kei.pulse.data.PulseLog.i("PulseOverlay", "move: ${if (locked) "lock" else "unlock"} from $why")
+        updateNotification(overlayLockText(locked))
+    }
+
+    private fun overlayLockText(locked: Boolean) =
+        if (locked) "Overlay locked" else "Moving the overlay: drag it or use the D-pad, then Done"
+
     private suspend fun showOverlay(settings: AppSettings) {
+        if (!overlayLocked && OverlayUnlock.expired(overlayUnlockWaitingSinceMs, android.os.SystemClock.elapsedRealtime())) {
+            overlayLocked = true
+            overlayUnlockedState.value = false
+            com.kei.pulse.data.PulseLog.i("PulseOverlay", "move: unlock dropped (waited over ${OverlayUnlock.WAIT_MS / 60_000} min for a game)")
+            updateNotification(overlayLockText(true))
+        }
+        overlayUnlockWaitingSinceMs = 0L
         ensurePolicies()
         if (overlaySoc == null) overlaySoc = SocDetector.displayName(container.repository.socModel())
         overlayProfileLabel = resolveProfileLabel(settings)
@@ -2751,15 +3050,21 @@ class ForegroundAppMonitorService : Service() {
         overlay.show(
             settings = settings,
             config = config,
-            onMoved = { x, y -> serviceScope.launch { container.settingsStorage.persistOverlayPosition(x, y) } },
-            onPresetCycled = { preset -> serviceScope.launch { container.settingsStorage.persistOverlayPreset(preset) } },
+            // Called on the main thread. A drag reports every frame: save where it stops (a picked spot at once).
+            onPlaced = { group, spot ->
+                overlayPlaceJob?.cancel()
+                overlayPlaceJob = serviceScope.launch {
+                    if (spot.anchor == com.kei.pulse.model.OverlayAnchor.CUSTOM) kotlinx.coroutines.delay(OVERLAY_PLACE_SAVE_MS)
+                    container.settingsStorage.persistOverlaySpot(group, spot)
+                }
+            },
             // Keep the service's lock state synced with the in-overlay 🔒 button so a later config push
             // doesn't revert it (lock is intentionally not persisted — it resets to locked each start).
             onLockToggled = { locked ->
                 overlayLocked = locked
-                serviceScope.launch {
-                    updateNotification(if (locked) "Overlay locked" else "Overlay unlocked — drag to reposition")
-                }
+                overlayUnlockedState.value = !locked
+                overlayUnlockWaitingSinceMs = 0L // used (or ended) in the game
+                serviceScope.launch { updateNotification(overlayLockText(locked)) }
             },
         )
     }
@@ -2769,7 +3074,7 @@ class ForegroundAppMonitorService : Service() {
         // The decision is the pure, tested ProfileLabel.resolve (it had no Stock case — field bug 2026-11-12).
         // The saved-profile lookup reads the repository state, so it is only done when a profile id needs a name.
         val binding = boundConfig?.profileBinding
-        val needsName = autoTdpPackage == null && binding != null && !PerAppConfig.isAutoOff(binding) &&
+        val needsName = autoTdpPackage == null && binding != null && !com.kei.pulse.model.StockBinding.isStock(binding) &&
             PerAppConfig.tierFromBinding(binding) == null
         val profiles = if (needsName) container.repository.observeState().first().displayProfiles else emptyList()
         return com.kei.pulse.overlay.ProfileLabel.resolve(
@@ -2820,6 +3125,7 @@ class ForegroundAppMonitorService : Service() {
             // Only the Quick Access System sliders consume these — don't pay the reads on OSD-only sessions.
             brightnessPercent = if (includeSystemLevels) readBrightnessPercent() else null,
             volumePercent = if (includeSystemLevels) readVolumePercent() else null,
+            liveFanMode = if (includeSystemLevels && settings.managedFanMode == null) fanController.readMode() else null,
             // GPU cap for the bar's Custom stepper: the LIVE `max_pwrlevel` this tick's telemetry already read
             // (it used to be read a second time per tick — master plan 1.2), mapped exactly as
             // GpuFreqDetector.readCurrentMaxKHz does, so the stepper never shows a cap the device isn't holding.
@@ -2834,15 +3140,18 @@ class ForegroundAppMonitorService : Service() {
         )
     }
 
+    /** Notices a game running well above the picked fps, for the overlay's and Quick Access's note. */
+    private val fpsHold = com.kei.pulse.model.FpsHoldWatch()
+    private var fpsHoldLogged = false
+
     /** Snapshot of what AutoTDP is doing now (per-cluster caps + clocks, GPU, learning) for the overlay. */
     private fun buildAutoReadout(
         policies: List<CpuPolicyInfo>,
         telemetry: TelemetrySnapshot,
+        runsAtFps: Int? = null,
     ): AutoTdpReadout {
         val caps = autoTune.caps
-        val cpuClusters = policies.filterNot { it.isGpu }
-            .sortedByDescending { it.selectableMaxFreq } // prime first
-            .map { ClusterReadout(caps[it.id] ?: 100, telemetry.cpuClocksMhz[it.id]) }
+        val cpuClusters = com.kei.pulse.overlay.cappedClusters(policies, caps, autoTdpMaxWrites(policies), telemetry.cpuClocksMhz)
         val gpu = policies.firstOrNull { it.isGpu }
         return AutoTdpReadout(
             cpuClusters = cpuClusters,
@@ -2853,6 +3162,7 @@ class ForegroundAppMonitorService : Service() {
             learningPercent = autoTune.learnedPercent(),
             learned = autoTune.powerModel.hasSplit(),
             biasLabel = autoTune.bias.label,
+            runsAtFps = runsAtFps,
             note = com.kei.pulse.model.AutoTdpNote.text(
                 thermalProtecting = autoTune.isThermalProtecting,
                 overPowerLimit = autoTune.isOverPowerLimit,
@@ -2861,6 +3171,7 @@ class ForegroundAppMonitorService : Service() {
                 targetFps = autoTune.targetFps,
                 budgetCapping = autoTune.isBudgetCapping,
                 budgetW = autoTune.powerLimitW,
+                runsAtFps = runsAtFps,
             ),
         )
     }
@@ -2934,7 +3245,7 @@ class ForegroundAppMonitorService : Service() {
 
     /**
      * Whether Android classes [pkg] as a GAME — the same test the platform's GameManager uses (`category ==
-     * CATEGORY_GAME` or the legacy `FLAG_IS_GAME`). Asked only for the HOME app: DroidDeck runs Steam + Proton
+     * CATEGORY_GAME` or the legacy `FLAG_IS_GAME`). It matters for the HOME app: DroidDeck runs Steam + Proton
      * inside its own package and is often the HOME app, and a game environment must not be treated as a
      * launcher (see [ForegroundClassifier.isNeutralPackage]). Cached per package (stable for an install); a
      * lookup that THROWS answers false, which is the old "every home is neutral" behavior.
@@ -2949,7 +3260,7 @@ class ForegroundAppMonitorService : Service() {
                 (info.flags and android.content.pm.ApplicationInfo.FLAG_IS_GAME) != 0
         }.getOrDefault(false)
         if (gameCategoryCache.size > 256) gameCategoryCache.clear() // bounded; refills on demand
-        if (gameCategoryCache.put(pkg, isGame) == null && isGame) {
+        if (gameCategoryCache.put(pkg, isGame) == null && isGame && pkg in homePackages()) {
             com.kei.pulse.data.PulseLog.i("PulseWatcher", "home app is a game environment: $pkg")
         }
         return isGame
@@ -2998,6 +3309,16 @@ class ForegroundAppMonitorService : Service() {
     private fun isGlobalAutoTdpTarget(pkg: String): Boolean =
         AutoTdpEngagement.shouldEngage(pkg, neutralForeground = isNeutralForeground(pkg))
 
+    /** May AutoTDP switch idle cores off: the profile's or global setting, and on the AYANEO only once a PC game runs. */
+    private fun setParking(pkg: String, config: PerAppConfig?, settings: AppSettings) {
+        autoTune.aggressivePark = com.kei.pulse.model.GameIdentity.mayPark(
+            setting = config?.aggressivePark ?: settings.autoTdpAggressivePark,
+            onlyWithPcGame = DeviceProfiles.forSoc(container.repository.socModel()).parksOnlyWithPcGame,
+            pkg = pkg,
+            gameId = sessionGameId,
+        )
+    }
+
     /**
      * Set the live AutoTDP regulation knobs — target FPS / aggressive-park / efficiency-smoothness bias /
      * Odin-only watt cap — and enforce the frame cap, all from [config] (per-app override, else the global
@@ -3028,7 +3349,7 @@ class ForegroundAppMonitorService : Service() {
         }
         autoTune.targetFps = target
         // Per-app parking / bias override the global default (per-app-first).
-        autoTune.aggressivePark = config?.aggressivePark ?: settings.autoTdpAggressivePark
+        setParking(pkg, config, settings)
         autoTune.bias = AutoTdpBias.resolve(config?.bias, settings.autoTdpBias)
         // Odin-only watt cap + prime-walled settle. The SD 8 Gen 2 (Thor/RP6) has a scaling prime + different
         // chassis, so it just chases the target there (the thermal ceiling stays as the universal backstop).
@@ -3233,6 +3554,17 @@ class ForegroundAppMonitorService : Service() {
         // private override file, so one install can A/B each rail on its own. Set before the warm start (it pins).
         autoTune.rails = abRailsOverride()
             ?: (DeviceProfiles.forSoc(container.repository.socModel()).controllerRails + DeviceProfiles.modelRails(android.os.Build.MODEL))
+        // The user's own limit on the prime cores (a tier, Custom): PULSE's goes over it and must come back to it, not above. The
+        // last one PULSE applied counts where the file shows less: that is heat, or what an earlier PULSE left behind.
+        primeUserKhz = primeOf(policies)?.let { container.repository.readAppliedValues().values[it.id] } ?: Int.MAX_VALUE
+        freePrime(policies, last = true) // an earlier PULSE, killed in this game, may have left its limit
+        primeLimiter = primeOf(policies)?.takeIf { com.kei.pulse.model.ControllerRail.PRIME_LIMIT in autoTune.rails }?.let {
+            com.kei.pulse.model.PrimeLimiter(
+                it.supportedFrequencies,
+                com.kei.pulse.model.PrimeLimiter.START_PERCENT,
+                com.kei.pulse.model.PrimeLimiter.FLOOR_PERCENT,
+            )
+        }
         // after release(): it wrote the PREVIOUS session's set (an override's cluster gets its max back first)
         devMaxWriteIds = abMaxWriteOverride()
         devNoCap = abNoCapOverride()
@@ -3260,6 +3592,7 @@ class ForegroundAppMonitorService : Service() {
         // re-discovering from full clocks every launch (gets quicker the more it's played). With KNEE_MEMORY (B5) the
         // remembered knee seeds the floors and its last smooth caps are the start point (never a thermal end state).
         sessionGameId = gameId ?: readGameId()
+        setParking(pkg, config, settings) // again: the regulation above went by the last session's game
         val legacyCaps = container.settingsStorage.loadAutoTdpCaps(pkg)
         // DEV-ONLY: `files/pulse_ab/forget` drops this game's remembered knees (every bias/target) before the load —
         // for a test whose earlier, buggier build saved a bad memory. Unreachable for a user.
@@ -3353,6 +3686,8 @@ class ForegroundAppMonitorService : Service() {
         }
         kneeToSave?.let { (key, memory) -> rememberKnee(key, memory) } // in memory NOW: a rebind may start next
         if (overlayPolicies.isNotEmpty()) autoTune.release(overlayPolicies)
+        primeLimiter = null
+        freePrime(overlayPolicies, last = true) // after release(): it has switched parked cores on again
         val learned = autoTune.powerModel
         serviceScope.launch {
             container.settingsStorage.persistPowerModel(learned) // keep what it learned
@@ -3379,6 +3714,81 @@ class ForegroundAppMonitorService : Service() {
         // session ends doesn't carry the prior session's last act/draw.
         lastAutoAction = "-"
         lastDrawW = -1f
+    }
+
+    // ── The AYANEO's prime limit ([com.kei.pulse.model.PrimeLimiter]), beside the controller ──
+    private var primeLimiter: com.kei.pulse.model.PrimeLimiter? = null
+
+    /** PULSE's limit in the prime cluster's clock file. Saved, so that a PULSE that was killed in a game finds it again. */
+    private val primeFile by lazy {
+        val prefs = getSharedPreferences(PRIME_PREFS, MODE_PRIVATE)
+        com.kei.pulse.model.PrimeLimitFile(
+            remembered = prefs.getStringSet(PRIME_KEY, null).orEmpty().mapNotNull { it.toIntOrNull() }.toSet(),
+            remember = { clocks -> prefs.edit().putStringSet(PRIME_KEY, clocks.map { "$it" }.toSet()).commit() },
+            run = { script -> com.kei.pulse.root.RootSupport.runScriptFileResult(rootScriptsDir, PRIME_SCRIPT, script).getOrNull() },
+        )
+    }
+
+    /** What the user's own limit and AYANEO's current mode allow the prime cores: PULSE never sets more. */
+    private var primeOpenKhz = Int.MAX_VALUE
+    private var primeUserKhz = Int.MAX_VALUE
+    private var primeQuietCaps = emptyMap<Int, Int>()
+    private var primeQuietSteps = 0
+
+    private fun primeOf(policies: List<CpuPolicyInfo>) = policies.filterNot { it.isGpu }.takeIf { it.size > 1 }?.maxByOrNull { it.selectableMaxFreq }
+
+    /** One step of the prime limit, after the controller's own. The line that holds it goes into the step's script; null = none. */
+    private fun limitPrime(policies: List<CpuPolicyInfo>, telemetry: TelemetrySnapshot, fps: FpsReader.FpsSample?, late: Int?, primeBusy: Int?): String? {
+        val limiter = primeLimiter ?: return null
+        val prime = primeOf(policies) ?: return null
+        if (sweepRun != null) { // the dev sweep holds every clock itself
+            freePrime(policies)
+            return null
+        }
+        primeQuietSteps = if (autoTune.caps == primeQuietCaps) primeQuietSteps + 1 else 0
+        primeQuietCaps = autoTune.caps
+        val before = limiter.limitKhz
+        limiter.step(
+            com.kei.pulse.model.PrimeLimiter.Input(
+                fps = fps?.fps,
+                fpsIsHeld = fps?.isHeld == true,
+                targetFps = autoTune.targetFps,
+                late = late,
+                primeBusy = primeBusy,
+                primeClockKhz = telemetry.cpuClocksMhz[prime.id]?.let { it * 1000 },
+                gpuBusy = telemetry.gpuBusyPercent,
+                hot = thermalStatus >= android.os.PowerManager.THERMAL_STATUS_CRITICAL || autoTune.isThermalProtecting,
+                quiet = primeQuietSteps >= PRIME_QUIET_STEPS,
+                parked = autoTune.isPrimeParked,
+            ),
+        )
+        val limit = limiter.limitKhz
+        if (limit != before) {
+            fun mhz(khz: Int?) = khz?.let { "${it / 1000}" } ?: "none"
+            com.kei.pulse.data.PulseLog.i(
+                "PulsePrime",
+                "limit ${mhz(before)} -> ${mhz(limit)} why=${limiter.why} fps=${fps?.fps?.toInt() ?: "-"} late=${late ?: -1} busy=${primeBusy ?: -1}",
+            )
+        }
+        if (limit == null) {
+            freePrime(policies)
+            return null
+        }
+        // The mode button works in a game too, so what the mode allows is read again every half minute.
+        if (limit != before || autoTdpSteps % PRIME_MODE_STEPS == 0) primeOpenKhz = readPrimeOpen(policies, prime)
+        return primeFile.hold(prime.scalingMaxPath, minOf(limit, primeOpenKhz))
+    }
+
+    private fun readPrimeOpen(policies: List<CpuPolicyInfo>, prime: CpuPolicyInfo): Int {
+        val mode = com.kei.pulse.model.AyaneoModes.parse(com.kei.pulse.root.RootSupport.runRootCommand(com.kei.pulse.model.AyaneoModes.READ_COMMAND))
+        return mode?.let { com.kei.pulse.model.AyaneoModes.cpuCaps(it, policies) }?.get(prime.id).let { minOf(it ?: prime.selectableMaxFreq, primeUserKhz) }
+    }
+
+    /** Takes the prime limit off the device: to what the user and AYANEO's current mode allow, never more. Nothing was set = nothing to do. */
+    private fun freePrime(policies: List<CpuPolicyInfo>, last: Boolean = false) {
+        if (primeFile.mine.isEmpty()) return
+        val prime = primeOf(policies) ?: return
+        primeFile.free(prime.scalingMaxPath, readPrimeOpen(policies, prime), last)
     }
 
     /**
@@ -3458,6 +3868,7 @@ class ForegroundAppMonitorService : Service() {
             contentCapped = autoTune.stalledDomainCount > 0,
             late = lateFrames,
         )
+        val primeHold = limitPrime(policies, telemetry, fps, lateFrames, primePeak)
         if (AUTO_DEBUG) logAutoTdp(policies, telemetry, fps, drawW, decision, primePeak, lateFrames)
         // Counter the vendor game-boost perflock that re-pins the prime: re-assert its cap EVERY tick (we
         // otherwise only write on TRIM/RAISE, so perfd wins every HOLD stretch). If racing it still loses,
@@ -3472,7 +3883,7 @@ class ForegroundAppMonitorService : Service() {
         // wake the HAL into stomping the perf cap; (3) the GPU ceiling — the SAME daemon reverts max_pwrlevel to 0
         // (proven during media by gcap=1100[0/13] while we cap to 40%); verify via gcap=<ceil>[<max>/..].
         // The file is rewritten only when the caps change; the statements are pinned by ReassertStatementsTest.
-        val reassert = AutoTuneController.reassertStatements(policies, autoTune.caps, maxWrites, autoTune.isPrimeParked)
+        val reassert = AutoTuneController.reassertStatements(policies, autoTune.caps, maxWrites, autoTune.isPrimeParked) + listOfNotNull(primeHold)
         if (reassert.isNotEmpty()) {
             com.kei.pulse.root.RootSupport.runScriptFileResult(rootScriptsDir, REASSERT_SCRIPT, reassert.joinToString("\n", postfix = "\n"))
         }
@@ -3832,7 +4243,7 @@ class ForegroundAppMonitorService : Service() {
                 "caps%[$capsStr] curMHz[$curStr]$mmStr gpu=${telemetry.gpuMhz} " +
                 "gcap=${telemetry.gpuCeilingMhz ?: -1}[${telemetry.gpuMaxLevel ?: -1}/${telemetry.gpuMinLevel ?: -1}] " +
                 "lrn=${autoTune.learnedPercent()} ths=$thermalStatus${if (autoTune.isOverPowerLimit) " ovl=1" else ""}" +
-                budgetLogStr(),
+                budgetLogStr() + (primeLimiter?.let { " plim=${(it.limitKhz ?: 0) / 1000}" } ?: ""),
         )
     }
 
@@ -3887,6 +4298,15 @@ class ForegroundAppMonitorService : Service() {
     }
 
     private fun hideOverlay() {
+        // Moving never outlives the overlay: it locks again when it hides (the game ended, PULSE in front, screen
+        // off), so the next game starts with a locked, tap-through overlay and its controller. An unlock asked for in
+        // PULSE's Settings is kept for the next game (it expires on its own: OverlayUnlock).
+        if (OverlayUnlock.relockOnHide(overlayLocked, overlayUnlockWaitingSinceMs)) {
+            overlayLocked = true
+            overlayUnlockedState.value = false
+            com.kei.pulse.data.PulseLog.i("PulseOverlay", "move: locked (overlay hidden)")
+            serviceScope.launch { updateNotification(overlayLockText(true)) }
+        }
         overlay.hide()
         overlayDrawEma = null
         overlayChargeEma = null
@@ -3995,7 +4415,7 @@ class ForegroundAppMonitorService : Service() {
             startAutoTdp(foreground, cfg) // the global default (cfg == null) or a per-app AutoTDP binding
         } else {
             applyConfig(cfg)
-            captureBoundReassertCaps()
+            holdCapsOf(cfg)
         }
         com.kei.pulse.data.PulseLog.i("PulseXition", "resume pkg=$foreground bind=${enterBindLabel(cfg)} (process restarted mid-game)")
     }
@@ -4007,40 +4427,26 @@ class ForegroundAppMonitorService : Service() {
     private suspend fun bindEngages(foreground: String, config: PerAppConfig?): Boolean {
         // Global default: AutoTDP also engages for any foreground app (except PULSE + the home
         // screen) when the user turned it on — games, emulators, and media alike.
-        // An app explicitly toggled to AUTO_OFF runs NO AutoTDP — it must behave like a neutral app even
-        // when the global default is on (QA bug #1 device half). An AUTO_OFF config still engages only if it
-        // carries a fan/refresh extra (applyConfig applies those; its AUTO_OFF "profile" is skipped there).
-        // C7 (user-chosen): a Stock binding ALSO engages when a global tier caps the clocks out of game — it
-        // then means "stock clocks for this game" (see [com.kei.pulse.model.StockBinding]).
-        val settings = container.settingsStorage.settings.first()
-        val explicitlyOff = config != null && PerAppConfig.isAutoOff(config.profileBinding)
-        val configEngages = config != null && (
-            !explicitlyOff ||
-                com.kei.pulse.model.StockBinding.engages(
-                    hasExtras = config.fanMode != null || config.refreshRateHz != null,
-                    ambientCaps = ambientCapsClocks(settings),
-                )
-            )
-        val autoDefault = config == null &&
-            settings.autoTdpDefaultEnabled &&
-            isGlobalAutoTdpTarget(foreground)
-        return configEngages || autoDefault
+        // A game with a profile always does, Stock included: see [com.kei.pulse.model.StockBinding].
+        return config != null ||
+            (container.settingsStorage.settings.first().autoTdpDefaultEnabled && isGlobalAutoTdpTarget(foreground))
     }
 
     /** Does the out-of-game state (a global capping tier, no AutoTDP default) cap the clocks? */
     private fun ambientCapsClocks(settings: AppSettings): Boolean =
         com.kei.pulse.model.StockBinding.ambientCaps(settings.autoTdpDefaultEnabled, settings.activeTierLabel)
 
-    private fun currentForegroundPackage(windowMs: Long = EVENT_WINDOW_MS): String? {
+    private fun currentForegroundPackage(windowMs: Long): String? {
         val usageStats = getSystemService<UsageStatsManager>() ?: return null
         val now = System.currentTimeMillis()
         val events = usageStats.queryEvents(now - windowMs, now)
         var latest: String? = null
         var latestTs = -1L
         val event = UsageEvents.Event()
-        // Dual-panel devices (Thor): the second screen's home activity resuming is NOT a main-screen
-        // foreground change — skipping it stops a wake from silently unbinding the game.
-        val skipSecondaryHome = refreshRateController.isDualInternal
+        // Devices with a second screen (Thor, Duo Lite Plus): the second screen's home activity resuming is NOT a
+        // main-screen foreground change — skipping it stops a wake from silently unbinding the game (the Duo dropped
+        // its main-screen game on both wakes in Codex's C1 run, Settings resuming on the lower screen).
+        val skipSecondaryHome = refreshRateController.hasSecondScreen
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
             if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
@@ -4090,7 +4496,7 @@ class ForegroundAppMonitorService : Service() {
      */
     private suspend fun handleForegroundChange(foreground: String, force: Boolean = false) {
         transitionMutex.withLock {
-            val config = container.perAppConfigStorage.configs.first()
+            val config = container.perAppConfigStorage.activeConfigs.first()
                 .firstOrNull { it.packageName == foreground }
             val engages = bindEngages(foreground, config)
             when {
@@ -4114,16 +4520,19 @@ class ForegroundAppMonitorService : Service() {
                             if (firstEntry) snapshotCurrentState(config)
                             applyConfig(config)
                             // GOVERNOR LEAK fix: AutoTDP forces Balanced and tiers/Custom set their own, but a
-                            // DISPLAY-PROFILE (incl. Stock) or AUTO_OFF/extras-only binding applies clocks only —
+                            // DISPLAY-PROFILE or extras-only binding applies clocks only —
                             // so on a DIRECT game→game switch it silently inherited the previous session's
                             // governor (a benchmark bound to "Stock" ran on AutoTDP's leftover Balanced; the
                             // field-reported ~8% score hit). Restore the captured pre-game governor for those.
-                            if (!firstEntry && PerAppConfig.tierFromBinding(config.profileBinding) == null) {
+                            // (A Stock binding put the system's own governor back in applyConfig.)
+                            if (!firstEntry && PerAppConfig.tierFromBinding(config.profileBinding) == null &&
+                                !com.kei.pulse.model.StockBinding.isStock(config.profileBinding)
+                            ) {
                                 container.perAppConfigStorage.restoreState.first()?.governor?.let {
                                     governorController.setGovernorRaw(ensurePolicies(), it)
                                 }
                             }
-                            captureBoundReassertCaps() // Bug 9: remember the caps so we can hold them each tick
+                            holdCapsOf(config) // Bug 9: remember the caps so we can hold them each tick
                         }
                         else -> startAutoTdp(foreground, null) // global default
                     }
@@ -4234,7 +4643,7 @@ class ForegroundAppMonitorService : Service() {
      */
     private suspend fun snapshotClockValues(settings: AppSettings, pkg: String): Map<Int, Int> {
         val tier = com.kei.pulse.model.SnapshotCaps.ambientTier(settings.autoTdpDefaultEnabled, settings.activeTierLabel)
-        return container.repository.readSnapshotValues(tier).also { logThrottleRaise("snapshot pkg=$pkg: a CPU cap read under a heat throttle, recorded the set cap", it) }.values
+        return container.repository.readSnapshotValues(tier).also { logThrottleRaise("snapshot pkg=$pkg: a limit read below PULSE's (heat, or the maker's mode), recorded PULSE's", it) }.values
     }
 
     /** One durable line naming each reading [r] corrected (policy:read->used); silent when nothing was. */
@@ -4264,6 +4673,19 @@ class ForegroundAppMonitorService : Service() {
         )
     }
 
+    /**
+     * The device's own settings for a Stock game: its clocks where PULSE holds them, and always its own CPU governor — Power
+     * Saving's `powersave` keeps the CPU at its slowest, and the Games page's Stock used to leave that on (2026-12-26).
+     */
+    private suspend fun applyStock(binding: String?) {
+        val held = ambientCapsClocks(container.settingsStorage.settings.first())
+        val locks = DeviceProfiles.forSoc(container.repository.socModel()).fullSpeedLocksCpu || container.repository.holdsCpuLock()
+        if (com.kei.pulse.model.StockBinding.appliesStockClocks(binding, ambientCaps = held, pulseLocksLimits = locks)) {
+            container.repository.applyDisplayProfileById(ProfileStateResolver.STOCK_PROFILE_ID)
+        }
+        container.repository.applyStockGovernor(container.perAppConfigStorage.restoreState.first()?.governor)
+    }
+
     private suspend fun applyConfig(config: PerAppConfig) {
         val parts = mutableListOf<String>()
         val tier = PerAppConfig.tierFromBinding(config.profileBinding)
@@ -4288,22 +4710,18 @@ class ForegroundAppMonitorService : Service() {
                     parts += tier.label
                 }
             }
-            // AUTO_OFF ("Stock — don't tune") is not a saved-profile id. Under a global capping tier it means
-            // stock clocks for this game (C7): release the ambient caps for the session — the entry snapshot
-            // puts the tier back on exit. Otherwise only its fan/refresh extras below apply.
-            PerAppConfig.isAutoOff(config.profileBinding) -> {
-                if (com.kei.pulse.model.StockBinding.appliesStockClocks(ambientCapsClocks(container.settingsStorage.settings.first()))) {
-                    container.repository.applyDisplayProfileById(ProfileStateResolver.STOCK_PROFILE_ID).onSuccess {
-                        parts += "Stock clocks"
-                    }
-                }
+            // Before the saved setups: Quick Access's Stock is not a saved-profile id.
+            com.kei.pulse.model.StockBinding.isStock(config.profileBinding) -> {
+                applyStock(config.profileBinding)
+                parts += com.kei.pulse.overlay.ProfileLabel.STOCK
             }
             // Other non-null bindings are display-profile ids.
-            config.profileBinding != null ->
+            config.profileBinding != null -> {
                 container.repository.applyDisplayProfileById(config.profileBinding).onSuccess {
                     parts += container.repository.observeState().first().displayProfiles
                         .firstOrNull { it.id == config.profileBinding }?.name ?: "Saved profile"
                 }
+            }
         }
         config.fanMode?.let { mode ->
             fanController.setMode(mode)
@@ -4331,6 +4749,8 @@ class ForegroundAppMonitorService : Service() {
      * service that gets started while the master is off can safely run it again before stopping.
      */
     private suspend fun revertToStock() {
+        handedBackToStock = true
+        fanReapplyNotice = com.kei.pulse.model.FanReapplyNotice() // the fan going back to the system is not "another app"
         deadman.disarm("master off") // this IS the full hand-back; the service stops right after
         // The joystick lights too: PULSE's colour and brightness, and the light switch if PULSE turned it on
         // (picking an RGB mode switches the lights on; master off must not leave them lit).
@@ -4338,22 +4758,41 @@ class ForegroundAppMonitorService : Service() {
         rgbOn = false
         if (autoTdpPackage != null) stopAutoTdp() // drop the Game-Mode fps cap + reopen the clocks
         clearBoundReassert() // Bug 9: release any held Custom/tier cap locks (incl. the prime scaling_min) to stock
-        // Uncap the CPU/GPU clocks to the stock profile (full freq + stock writability handed back to the HAL).
-        container.repository.applyDisplayProfileById(ProfileStateResolver.STOCK_PROFILE_ID)
+        // Uncap the CPU/GPU clocks to the stock profile (full freq + stock writability handed back to the HAL). AYANEO:
+        // to its own CURRENT mode's caps instead, writable — PULSE off means the device is exactly what that mode makes it.
+        val vendorMode = container.repository.readVendorMode()
+        val vendorCaps = vendorMode?.let { com.kei.pulse.model.AyaneoModes.cpuCaps(it, ensurePolicies()) }
+        if (vendorCaps != null) {
+            container.repository.applyHandBack(
+                container.repository.openClocks() + vendorCaps,
+                com.kei.pulse.model.FloorPlan.Apply.Release,
+                ProfileStateResolver.STOCK_PROFILE_ID,
+            )
+        } else {
+            container.repository.applyDisplayProfileById(ProfileStateResolver.STOCK_PROFILE_ID)
+        }
         // Stop driving the Custom fan (its loop + the 1.4 fan agent) BEFORE Smart is written, or either could re-pin
         // the duty against the vendor curve until the service stops — the screen-off hand-back's order. An
         // unconfirmed Smart stays pending, so the teardown retries it.
         if (customFanRunning) stopCustomFan(restoreVendor = false)
         fanReleasePending = true
         if (fanController.setMode(FanController.SMART)) fanReleasePending = false // Smart = the factory default
-        container.settingsStorage.persistManagedFanMode(null) // PULSE releases the fan — the system Fan tile owns it again
+        container.settingsStorage.releaseFanForMasterOff() // the system Fan tile owns it again; the pick returns with PULSE
         // Restore the durable settings that survive a reboot (fan handled above) to the user's pre-PULSE values.
-        container.perAppConfigStorage.restoreState.first()?.let { restore ->
-            // Dual-internal devices CLEAR the display-0 preference (true stock); others restore the capture.
-            refreshRateController.restoreStock(restore.capturedRefreshOrUnset)
-            restore.governor?.let { governorController.setGovernorRaw(ensurePolicies(), it) }
-        }
+        val restore = container.perAppConfigStorage.restoreState.first()
+        // A game's own mode is saved as the mode while it runs; switched off in that game, it stayed as the mode for everything.
+        restore?.activeTierLabel?.let { container.settingsStorage.persistActiveTierLabel(it) }
+        // Dual-internal devices CLEAR the display-0 preference (true stock); others restore the capture.
+        restore?.let { refreshRateController.restoreStock(it.capturedRefreshOrUnset) }
+        // The governor: the vendor's own scaler — on AYANEO the one its current mode sets. With no game bound nothing was
+        // captured, and AAA / Max's `performance` or Power Saving's `powersave` stayed on after PULSE was off.
+        container.repository.applyStockGovernor(restore?.governor)
+        // Read back, so a write that failed leaves it to onDestroy's own confirmed hand-back.
+        waltLive = waltBetweenGames &&
+            !com.kei.pulse.model.GovernorHold.handedBack(liveGovernors(ensurePolicies().filterNot { it.isGpu }).values)
         container.perAppConfigStorage.persistRestoreState(null)
+        // A pending pre-sleep snapshot is obsolete once the device is back at stock (MasterGate: master off = hands off).
+        runCatching { container.repository.clearSleepRestoreState() }
         // Master-off is a full hand-back to stock — record it and clear any latched restore-miss (clean slate).
         com.kei.pulse.data.PulseLog.i("PulseXition", "revert-to-stock (master off) pkg=${boundPackage ?: "-"}")
         restoreMissLive = false
@@ -4404,8 +4843,9 @@ class ForegroundAppMonitorService : Service() {
         // THE FLOOR CONTRACT at game exit (GitHub #24): every apply during the session widened the GPU floor
         // (and a Max/Stock binding handed back the CPU mins), so the hand-back must re-pin whatever the
         // user's ambient side controls say is set — otherwise the chip reads 50 % over a node at its slowest
-        // level. Resolved once from the persisted flags; a no-op when no lock/floor is set.
-        val ambient = container.repository.ambientFloors()
+        // level. Resolved once from the persisted flags; a no-op when no lock/floor is set. The CPU floor counts as lost
+        // (afterReboot): ending an AutoTDP session or a capped binding lowers every min, and the chip still showed it.
+        val ambient = container.repository.ambientFloors(afterReboot = true)
         if (restore == null) {
             // No captured snapshot — NORMAL for an AutoTDP / global-default session (those don't snapshot;
             // stopAutoTdp already reopened the clocks). Record the exit so it's visible, but it is NOT a miss.
@@ -4414,10 +4854,14 @@ class ForegroundAppMonitorService : Service() {
             return
         }
         val exitTier = restore.reapplyTierOrNull
+        // AYANEO: between games the device belongs to its own CURRENT mode — hand back that mode's CPU caps and governor,
+        // left writable so its mode button works (null: another device, a PULSE-held tier, or an unreadable mode file).
+        val handBack = if (exitTier == null) vendorHandBack(restore) else null
         val reapplied = when {
             // The user picked a global tier mid-game: land on it, applied as a tier (caps, reset semantics,
             // governor) — not on the pre-game capture.
             exitTier != null -> applyAmbientTier(exitTier)
+            handBack != null -> container.repository.applyHandBack(handBack.second.values, floors = ambient).isSuccess
             restore.values.isNotEmpty() -> {
                 // heal a snapshot an older build took on a hot chip: it carries the thermal limit as a cap
                 val healed = container.repository.healSnapshotValues(
@@ -4427,7 +4871,7 @@ class ForegroundAppMonitorService : Service() {
                         restore.activeTierLabel,
                     ),
                 )
-                logThrottleRaise("exit pkg=${pkg ?: "-"}: the stored snapshot carried a heat throttle, restoring the tier's cap", healed)
+                logThrottleRaise("exit pkg=${pkg ?: "-"}: the stored snapshot carried a limit below PULSE's (heat, or the maker's mode), restoring the tier's", healed)
                 container.repository.applyRawValues(healed.values, restore.appliedDisplayProfileId, floors = ambient).isSuccess
             }
             else -> false
@@ -4443,18 +4887,21 @@ class ForegroundAppMonitorService : Service() {
         // PULSE-owned mode on a device whose globals we deliberately never write. Single-panel devices
         // restore the captured rate exactly as before (PULSE owns their globals, so there is nothing to
         // hand back to).
+        // A rate picked in PULSE while the game was running or being left is not the captured one: it is set there too.
+        val pickedRate = restore.refreshRateHz?.takeIf { restore.refreshPicked }
         if (refreshRateController.isDualInternal) {
-            refreshRateController.releaseSessionRefresh()
+            if (pickedRate == null || !refreshRateController.setRate(pickedRate)) refreshRateController.releaseSessionRefresh()
         } else {
             restore.capturedRefreshOrUnset?.let { refreshRateController.restoreCaptured(it) }
         }
-        // Restore the CPU governor AutoTDP replaced with Balanced (captured pre-game).
-        restore.governor?.let { governorController.setGovernorRaw(ensurePolicies(), it) }
+        // Restore the CPU governor AutoTDP replaced with Balanced (captured pre-game; the vendor mode's on a hand-back).
+        val handedBack = handBack?.second ?: restore
+        handedBack.governor?.let { governorController.setGovernorRaw(ensurePolicies(), it) }
         // RESTORE-VERIFY (the automated preflight): read the stable, non-vendor-stomped controls back and confirm
         // the device actually returned to its captured pre-game state. A mismatch is a state-restoration MISS —
         // the #1 bug class — now SELF-REPORTED as a restore-miss anomaly instead of a silent device-vs-UI
         // divergence. One-shot per game-exit ⇒ it can never lag the poll loop.
-        val verify = verifyRestore(restore)
+        val verify = verifyRestore(handedBack)
         val miss = verify.miss
         // A restore over a BROKEN root channel proves nothing: every write failed and every readback was
         // null, which the verify used to skip — logging ok=true and then deleting the only record of the
@@ -4480,7 +4927,8 @@ class ForegroundAppMonitorService : Service() {
         restoreMissEvidenceLive = miss ?: ""
         com.kei.pulse.data.PulseLog.i(
             "PulseXition",
-            "exit pkg=${pkg ?: "-"} restored=${restoreSummary(restore)} ok=${miss == null}" +
+            "exit pkg=${pkg ?: "-"} restored=${restoreSummary(handedBack)} ok=${miss == null}" +
+                (handBack?.let { " handback=AYANEO-${it.first}" } ?: "") +
                 (miss?.let { " MISS=$it" } ?: ""),
         )
         container.perAppConfigStorage.persistRestoreState(null)
@@ -4494,6 +4942,30 @@ class ForegroundAppMonitorService : Service() {
             updateNotification("Previous settings restored")
         }
     }
+
+    /**
+     * The game-exit [restore] handed back to the vendor's CURRENT mode ([com.kei.pulse.model.AyaneoModes.handBack]), with
+     * that mode's name — or null to restore the capture as before: not a vendor-modes device, PULSE holds the ambient
+     * clocks itself (a tier rather than the AutoTDP default), or the mode file can't be read.
+     */
+    private suspend fun vendorHandBack(restore: PerAppRestoreState): Pair<String, PerAppRestoreState>? {
+        if (!container.settingsStorage.settings.first().autoTdpDefaultEnabled) return null
+        val mode = container.repository.readVendorMode() ?: return null
+        val policies = ensurePolicies()
+        val available = policies.firstOrNull { !it.isGpu }?.let { governorController.availableGovernors(it) }.orEmpty()
+        val back = com.kei.pulse.model.AyaneoModes.handBack(restore, mode, policies, available) ?: return null
+        if (!waltBetweenGames) return mode.name to back
+        // PULSE is still on: straight to the between-games governor, not schedutil for a second first.
+        return mode.name to back.copy(governor = com.kei.pulse.model.GovernorHold.betweenGames(back.governor, available))
+    }
+
+    /**
+     * Android's boot counter — keys the AYANEO stuck-floor restart count per boot ([clearStuckVendorFloor]). Null when it
+     * can't be read.
+     */
+    private fun currentBootCount(): Int? = runCatching {
+        android.provider.Settings.Global.getInt(contentResolver, android.provider.Settings.Global.BOOT_COUNT)
+    }.getOrNull()
 
     /**
      * One-shot readback confirming a game-exit restore landed. Checks only the STABLE, non-vendor-stomped
@@ -4559,7 +5031,7 @@ class ForegroundAppMonitorService : Service() {
     private fun enterBindLabel(config: PerAppConfig?): String = when {
         config == null -> "global-AutoTDP"
         PerAppConfig.isAuto(config.profileBinding) -> "AutoTDP"
-        PerAppConfig.isAutoOff(config.profileBinding) -> "stock(no-tune)"
+        com.kei.pulse.model.StockBinding.isStock(config.profileBinding) -> "stock(no-tune)"
         else -> PerAppConfig.tierFromBinding(config.profileBinding)?.label?.replace(' ', '_')
             ?: config.profileBinding?.let { "profile:$it" }
             ?: "extras-only"
@@ -4677,6 +5149,13 @@ class ForegroundAppMonitorService : Service() {
 
         /** The per-step AutoTDP re-assert, run as one script file (master plan 1.3). */
         private const val REASSERT_SCRIPT = "autotdp-reassert.sh"
+        private const val PRIME_SCRIPT = "prime-limit.sh"
+        private const val PRIME_PREFS = "prime_limit"
+        private const val PRIME_KEY = "khz"
+
+        /** AutoTDP's own caps must have stood still this many steps (6 s) before the prime limit goes lower. */
+        private const val PRIME_QUIET_STEPS = 3
+        private const val PRIME_MODE_STEPS = 15
 
         /** An A/B trigger file older than this at service start is a leftover, not a request (B2). */
         private const val AB_TRIGGER_MAX_AGE_MS = 10 * 60_000L
@@ -4699,26 +5178,46 @@ class ForegroundAppMonitorService : Service() {
 
         /** How long a "no launcher entry" answer is trusted before it is looked up again. */
         private const val LAUNCHER_NEGATIVE_TTL_MS = 60_000L
+
+        /** AYANEO's stuck-floor restarts this boot ([clearStuckVendorFloor]): kept across process restarts. */
+        private const val STUCK_FLOOR_PREFS = "pulse_stuck_floor"
+        private const val KEY_FLOOR_BOOT = "boot"
+        private const val KEY_FLOOR_RESTARTS = "restarts"
         private const val POLL_INTERVAL_MS = 1_000L
         private const val FAN_SLEW_MS = 300L // smooth-ramp cadence: small steps → smooth & quiet
         private const val FAN_RECHECK_MS = 120L // duty re-check cadence: catch the vendor's game-transition
         // 50% reset fast enough that the re-pin is inaudible (decoupled from the slower ramp above)
-        private const val EVENT_WINDOW_MS = 10_000L
-        /**
-         * Restart recovery's look-back: long enough to see a game that has been in front for hours (steady
-         * play emits no new RESUMED events). One query at service start, so the size is no concern.
-         */
         /** THERMAL_BUDGET: how often Android's thermal headroom forecast is read (the API returns NaN when called more often). */
         private const val HEADROOM_PERIOD_MS = 10_000L
 
         /** …and how far ahead it forecasts (s). */
         private const val HEADROOM_FORECAST_SEC = 10
 
-        private const val RECOVERY_EVENT_WINDOW_MS = 12 * 60 * 60 * 1000L
         // Per-app draw is only counted above this load — idle/menu (≈1-2%) is frozen out so it can't poison
         // the average; real play (CPU/GPU load ~15-50%) clears it easily.
         private const val MIN_ACTIVE_LOAD_PERCENT = 12
         const val ACTION_TOGGLE_OVERLAY_LOCK = "com.kei.pulse.action.TOGGLE_OVERLAY_LOCK"
+
+        /** How long a drag must rest before its place is saved. */
+        private const val OVERLAY_PLACE_SAVE_MS = 300L
+
+        private val overlayUnlockedState = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+        /** True while the overlay is unlocked to be moved (Settings shows "Lock it now" then). */
+        val overlayUnlocked: kotlinx.coroutines.flow.StateFlow<Boolean> = overlayUnlockedState
+
+        /**
+         * Unlock the overlay to move it ([move] = true) or lock it again; PULSE's own Settings calls this. Only a running
+         * watcher is asked (a start command would create one without its poll loop); with none there is no overlay.
+         */
+        fun moveOverlay(move: Boolean) {
+            val svc = running()
+            if (svc == null) {
+                com.kei.pulse.data.PulseLog.w("PulseOverlay", "move: no running watcher, nothing to ${if (move) "unlock" else "lock"}")
+                return
+            }
+            svc.serviceScope.launch { svc.setOverlayLocked(!move, "settings", forNextShow = true) }
+        }
 
         /**
          * True while PULSE's own UI is on screen (set by MainActivity onResume/onPause). The OSD must never draw
@@ -4734,12 +5233,15 @@ class ForegroundAppMonitorService : Service() {
 
         private fun running(): ForegroundAppMonitorService? = live?.get()?.takeIf { it.pollJob?.isActive == true }
 
+        /** A game is being tuned right now, or was left and isn't handed back yet. */
+        fun gameBound(): Boolean = running()?.boundPackage != null
+
         /**
          * Set the GLOBAL mode from outside the app's own screens (the Quick Settings tile and its panel). Through the
          * running watcher when there is one — it owns the game's session and what leaving the game restores — else
          * straight to the device, as the main app does. PULSE off = nothing is written.
          */
-        suspend fun setGlobalMode(context: Context, mode: TilePlan.Mode): TilePlan.Outcome {
+        suspend fun setGlobalMode(context: Context, mode: TilePlan.Mode, from: String = "tile"): TilePlan.Outcome {
             val app = context.applicationContext
             val container = AppContainer(app)
             val before = container.settingsStorage.settings.first()
@@ -4750,7 +5252,7 @@ class ForegroundAppMonitorService : Service() {
             if (outcome == TilePlan.Outcome.FAILED) {
                 container.settingsStorage.persistGlobalMode(before.autoTdpDefaultEnabled, before.activeTierLabel)
             }
-            val line = "tile ${mode.name} ${if (watcher != null) "via watcher" else "direct"} outcome=$outcome"
+            val line = "$from ${mode.name} ${if (watcher != null) "via watcher" else "direct"} outcome=$outcome"
             if (outcome == TilePlan.Outcome.FAILED) {
                 com.kei.pulse.data.PulseLog.e("PulseXition", line)
             } else {
